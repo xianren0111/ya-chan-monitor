@@ -193,6 +193,8 @@ feed data is passed through the existing item parser, retaining text, cover and 
 time; an account mismatch is rejected and the card's ID takes precedence over quoted links.
 Sync reports preserve a first-page parsing failure alongside the browser-only history
 limitation instead of replacing the actual failure with the backfill explanation.
+Video posts are read from the dynamic feed only; there is no separate upload-page check.
+Previously saved upload-page identities remain usable to avoid duplicate notifications.
 The ordinary polling window skips newly fetched out-of-window items; it does not delete
 saved records. Its logs explicitly distinguish this filter from calendar-day cleanup.
 

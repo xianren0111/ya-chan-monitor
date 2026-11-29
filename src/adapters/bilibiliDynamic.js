@@ -350,6 +350,7 @@ function fromApi(raw, account) {
     },
     extra: {
       apiType: desc.type || raw.type,
+      bvid: major.archive && major.archive.bvid || '',
       topics: topics.join(' '),
       timeLabel: author.pub_time || raw.__timeText || '',
       timeUnknown: unknownTs,
@@ -482,7 +483,6 @@ async function browserFetch(ctx, mid) {
   return (res.out || []).map((o) => o.raw ? {
     ...o.raw,
     __timeText: o.time || '',
-    __href: o.href,
   } : ({
     id_str: String(o.id || ''),
     __timeText: o.time || '',
@@ -545,6 +545,17 @@ module.exports = {
       }
     }
     const items = raws.map((r) => fromApi(r, account)).filter((i) => i && i.nativeId);
+    if (ctx.state.browserVideoIds) {
+      const identities = ctx.state.browserVideoIds;
+      for (const item of items) {
+        const bvid = item.extra && item.extra.bvid;
+        const nativeId = bvid && identities[bvid];
+        if (!nativeId) continue;
+        // Preserve identities assigned by the former upload-page reader.
+        item.nativeId = nativeId;
+        item.id = `${SOURCE}:${account.key}:${nativeId}`;
+      }
+    }
     const blocked = (!!error || !raws.length) && !items.length;
     // raws>0 but items===0 means Bilibili changed the response shape: that is our bug,
     // and silently reporting「0 条动态 · 正常」would hide it for weeks
@@ -580,7 +591,7 @@ module.exports = {
       items,
       // an empty result is only "healthy" when the account genuinely has nothing new;
       // risk control / parse failure must show as an error row, not 正常
-      ok: !blocked && !shapeChange,
+      ok: !error && !blocked && !shapeChange,
       strategy,
       live: items.some((i) => i.live) || undefined,
       detail,
@@ -588,7 +599,7 @@ module.exports = {
       shapeChange,
       shapeSample: ctx.shapeSample || null,
       risk: !!(error && error.risk),
-      resyncNote: blocked || shapeChange ? detail : '',
+      resyncNote: error || blocked || shapeChange ? detail : '',
     };
   },
 };

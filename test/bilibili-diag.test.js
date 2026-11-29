@@ -169,6 +169,49 @@ test('browser sync retains the missing-ID failure instead of replacing it with t
   assert.match(account.note, /不调用历史 API/);
 });
 
+test('browser polling reads video dynamics without loading upload pages and preserves previously saved identities', async (t) => {
+  const { WebStore } = require('../src/web/webStore');
+  const bvid = 'BV1f711z4E9G';
+  const dynamicId = '1234567890123456789';
+  const raw = rawDyn(dynamicId, 'Recording description');
+  raw.modules.module_author.pub_ts = Math.floor(Date.now() / 1000);
+  raw.modules.module_dynamic.major = { archive: { bvid, title: 'Recording' } };
+  const urls = [];
+  const m = new Manager({
+    store: new WebStore({ backend: { getItem: () => null, setItem() {}, removeItem() {} } }),
+    http: async () => { assert.fail('browser-only must not call HTTP'); },
+    browser: { available: true, read: async (url) => {
+      urls.push(url);
+      assert.match(url, /\/dynamic$/);
+      return { logged: true, out: [{ raw }] };
+    } },
+  });
+  t.after(() => m.stop());
+  m.settings.bilibiliDynamic = { enabled: true, strategy: 'browser', browserVideos: true, accounts: [{ key: '1377545740' }] };
+  const state = m.stateFor('bilibiliDynamic', '1377545740');
+  state.browserVideoIds = { [bvid]: bvid };
+  const existing = { id: `bilibiliDynamic:1377545740:${bvid}`, nativeId: bvid, kind: 'video',
+    source: 'bilibiliDynamic', ts: Date.now(), read: true, starred: true, extra: { bvid } };
+  m.items.push(existing);
+  m.state.seen = { [existing.id]: Date.now() };
+  const result = await m.check('bilibiliDynamic');
+  assert.equal(result.items.length, 0);
+  assert.equal(m.items.length, 1);
+  assert.equal(existing.starred, true);
+  const sync = await m.resync('bilibiliDynamic', { days: 7 });
+  assert.equal(sync.added, 0);
+  assert.equal(m.items.length, 1);
+  assert.equal(existing.url, `https://www.bilibili.com/video/${bvid}`);
+  assert.equal(existing.starred, true);
+  assert.equal(urls.length, 2);
+
+  const normal = await bd.check(ctxOf(async () => { assert.fail('no API calls'); }, {
+    cfg: { strategy: 'browser' }, browser: { available: true, read: async () => ({ logged: true, out: [{ raw }] }) },
+  }));
+  assert.equal(normal.items[0].nativeId, dynamicId);
+  assert.equal(normal.items[0].url, `https://www.bilibili.com/video/${bvid}`);
+});
+
 test('Bilibili browser polling retains newest cards removed by scrolling and resets on the next page load', async () => {
   let pass = 0;
   const ctx = ctxOf(async () => { assert.fail('no API calls'); }, {
