@@ -139,6 +139,7 @@ test('Telegram forwarding generates cards for live alerts without requiring a co
   assert.equal(input.text, item.text);
   assert.equal(calls.length, 1);
   assert.match(calls[0].url, /sendPhoto$/);
+  assert.match(calls[0].body.toString('utf8'), /【已下播】 小小桃纸\nhttps:\/\/live\.bilibili\.com\/22725943/);
   assert.doesNotMatch(calls[0].body.toString('utf8'), /今天唱完/);
   assert.equal(f.stats.sent, 1);
 });

@@ -429,39 +429,61 @@ async function loadOlder(ctx) {
  */
 async function browserFetch(ctx, mid) {
   const script = `(() => {
-    const out = [];
+    const out = globalThis.__yachanDynamicRows || (globalThis.__yachanDynamicRows = []);
+    const validId = (value) => typeof value === 'string' && /^\\d{5,}$/.test(value);
     const nodes = document.querySelectorAll('.bili-dyn-item, .feed-list > div, [id^="live_"]');
     nodes.forEach((el, i) => {
       const q = (sel) => { const n = el.querySelector(sel); return n ? n.innerText.trim() : ''; };
+      // Current cards can navigate on click without an anchor carrying the ID.
+      const states = [el.__vue__ && el.__vue__.$props, el.__vue__ && el.__vue__.$data,
+        el.__vueParentComponent && el.__vueParentComponent.props];
+      const raw = states.flatMap((state) => state && typeof state === 'object' ? Object.values(state) : [])
+        .find((value) => value && validId(value.id_str) && value.modules && value.modules.module_dynamic &&
+          (!value.modules.module_author || !value.modules.module_author.mid ||
+            String(value.modules.module_author.mid) === ${JSON.stringify(String(mid))}));
+      const attributeId = el.getAttribute ? ['data-did', 'data-dynamic-id']
+        .map((name) => el.getAttribute(name)).find(validId) : '';
       const a = el.querySelector('a[href*="t.bilibili.com"], a[href*="/opus/"]');
+      const linkId = a ? ((a.href.match(/(?:t\\.bilibili\\.com\\/|\\/opus\\/)(\\d{5,})(?:[/?#]|$)/) || [])[1] || '') : '';
+      const id = raw ? raw.id_str : attributeId || linkId;
       const images = [...el.querySelectorAll('.bili-dyn-content img')]
         .filter((img) => !img.closest('.bili-rich-text, .bili-dyn-content__orig__desc, [class*="emoji"]'))
         .map((img) => img.currentSrc || img.src)
         .filter((url) => /^https?:\\/\\//.test(url) && !/\\/bfs\\/emote\\//.test(url))
         .slice(0, 4);
       const text = q('.bili-dyn-content__orig__desc') || q('.bili-dyn-content') || q('.dynamic-content') || q('.text');
-      if (!text && !a) return;
-      out.push({
-        id: a ? ((a.href.match(/(\\d{5,})/) || [])[1] || '') : '',
-        href: a ? a.href : '',
+      if (!text && !a && !raw && !id) return;
+      const item = {
+        id,
+        href: raw || attributeId ? 'https://t.bilibili.com/' + id : a ? a.href : '',
+        raw: raw ? { id_str: raw.id_str, type: raw.type, modules: raw.modules, orig: raw.orig } : null,
         text: (text || '').slice(0, 1200),
         time: q('.bili-dyn-time') || q('.time'),
         images,
         index: i,
-      });
+      };
+      const existing = item.id ? out.findIndex((row) => row.id === item.id) : -1;
+      if (existing >= 0) out[existing] = item;
+      else out.push(item);
     });
     return JSON.stringify({ out, title: document.title, logged: /会员|大会员|我的粉丝/.test(document.body.innerText.slice(0, 3000)) });
   })()`;
 
   const res = await ctx.browser.read(`https://space.bilibili.com/${mid}/dynamic`, {
-    waitSelector: '.bili-dyn-item, .feed-list',
+    waitSelector: '.bili-dyn-item, .feed-list > div, [id^="live_"]',
     script,
     scroll: 2,
+    captureEachScroll: true,
+    scrollViewport: true,
   });
   if (!res || res.error) throw new Error((res && res.error) || 'browser scrape failed');
   if (!Array.isArray(res.out)) throw new Error('Bilibili dynamic page structure unavailable');
   if (!res.logged && !ctx.bilibiliCookies) ctx.note = '未登录 B 站，可能只显示部分动态';
-  return (res.out || []).map((o) => ({
+  return (res.out || []).map((o) => o.raw ? {
+    ...o.raw,
+    __timeText: o.time || '',
+    __href: o.href,
+  } : ({
     id_str: String(o.id || ''),
     __timeText: o.time || '',
     __href: o.href,
@@ -541,11 +563,11 @@ module.exports = {
       }
     }
     let detail;
-    if (shapeChange) detail = `接口结构变化：抓到 ${raws.length} 条但解析出 0 条`;
+    if (shapeChange) detail = `${strategy === 'browser' ? '网页' : '接口'}结构变化：抓到 ${raws.length} 条但解析出 0 条`;
     else if (blocked) detail = error ? `失败: ${error.message}` : '未抓到动态（接口与浏览器会话都返回空）';
     else detail = `${items.length} 条动态 · ${strategy}`;
     let hint = '';
-    if (shapeChange) hint = '这是本程序的解析问题（B站返回了条目但字段变了），不是你的登录问题：请把「设置→诊断」的日志复制反馈，我们会尽快适配。';
+    if (shapeChange) hint = '这是本程序的解析问题（读取到条目但缺少可解析的编号），不是你的登录问题：请复制「诊断 → 事件日志」反馈。';
     else if (error && error.risk) hint = `B站风控（code ${error.code || '-352'}）：已自动更换签名重试仍失败。请在「设置 → 浏览器会话」打开 Bilibili 并登录，或粘贴含 SESSDATA 的 Cookie。`;
     else if (blocked && ctx.cfg.strategy === 'browser') {
       hint = '网页读取失败或没有可解析的动态；请在内置浏览器中确认页面可用并登录。仅网页模式不会自动调用 API。';

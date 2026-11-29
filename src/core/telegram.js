@@ -68,6 +68,7 @@ function eventLabel(f) {
   if (k === 'live_update') return '直播信息更新';
   if (k === 'live_upcoming') return '直播预告';
   if (k === 'video') return '新视频';
+  if (k === 'post' && f.source === 'youtube') return '社区动态';
   if (f.source === 'twitter') return '新推文';
   if (f.source === 'bilibiliDynamic') return '新动态';
   if (f.source === 'missevan') return '猫耳更新';

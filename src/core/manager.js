@@ -528,11 +528,18 @@ class Manager {
           }
           if (dropped) {
             entry.droppedOlder = dropped;
-            this.log(`[${source}] Discarded ${dropped} items older than the ${days}-day window (use "Load older" to retrieve them)`);
+            this.log(`[${source}] Skipped ${dropped} newly fetched items older than the ${days}-day window; saved records unchanged (use "Load older" to retrieve them)`);
           }
           res = { ...res, items: keep };
         }
-          collected.push(...(res.items || []));
+          if (source === 'bilibiliDynamic') {
+            // Other accounts share a serial browser session and may take minutes.
+            const fresh = this.accept(res.items || [], source, !!opts.initial);
+            collected.push(...fresh);
+            this.store.touch('items', this.savedItems());
+            this.store.touch('state', this.state);
+            this.publish(fresh);
+          } else collected.push(...(res.items || []));
           aggregate = { ...aggregate, ...res };
           entry.ok = res.ok !== undefined ? !!res.ok : !res.tried && !res.error;
           entry.detail = res.detail || '';
@@ -603,8 +610,8 @@ class Manager {
       }
     }
 
-    const fresh = this.accept(collected, source, !!opts.initial);
-    this.publish(fresh);
+    const fresh = source === 'bilibiliDynamic' ? collected : this.accept(collected, source, !!opts.initial);
+    if (source !== 'bilibiliDynamic') this.publish(fresh);
     this.store.touch('items', this.savedItems());
     this.store.touch('state', this.state);
     this.onEvent('status', { ...st });
@@ -1203,7 +1210,7 @@ class Manager {
         break;
       }
       if (res2 && res2.unsupported) {
-        r.note = res2.unsupported;
+        r.note = r.ok ? res2.unsupported : [r.note, res2.unsupported].filter(Boolean).join(' · ');
         break;
       }
       r.pages++;

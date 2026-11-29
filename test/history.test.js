@@ -225,7 +225,7 @@ test('window: normal polls never store items older than backfillDays', async () 
   assert.deepEqual(stored, ['d1', 'd3'], 'only items inside the 7-day window are kept');
   const st = m.statuses.youtube;
   assert.equal(st.accounts[0].droppedOlder, 2, 'the drop is reported, not silent');
-  assert.ok(m.logBuffer.some((l) => l.msg.includes('Discarded 2 items') && l.msg.includes('"Load older"')), 'explained in English with the Load older hint');
+  assert.ok(m.logBuffer.some((l) => l.msg.includes('Skipped 2 newly fetched items') && l.msg.includes('saved records unchanged') && l.msg.includes('"Load older"')), 'distinguishes polling filters from archive deletion');
 });
 
 test('window: an explicit backfill pull may store items older than the window', async () => {

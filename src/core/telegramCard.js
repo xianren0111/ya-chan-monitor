@@ -1,6 +1,6 @@
 'use strict';
 
-const { alertCaption } = require('./telegram');
+const { alertCaption, eventLabel } = require('./telegram');
 
 function cardFields(fields) {
   const extra = fields.extra || {};
@@ -25,10 +25,11 @@ function cardFields(fields) {
 }
 
 function shortCaption(fields) {
+  const event = String(fields.event || eventLabel(fields)).replace(/\s+/g, ' ').trim().slice(0, 40);
   const name = String(fields.name || fields.accountLabel || fields.author || fields.accountId || fields.source || '未知账号')
     .split(' · ')[0].replace(/\s+/g, ' ').trim().slice(0, 100);
   const url = String(fields.url || '').trim();
-  return [name, url.length <= 850 ? url : ''].filter(Boolean).join('\n');
+  return [`【${event}】 ${name}`, url.length <= 850 ? url : ''].filter(Boolean).join('\n');
 }
 
 // Runs in a Chromium renderer or WebView; the desktop host serializes this function.

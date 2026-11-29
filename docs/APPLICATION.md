@@ -183,6 +183,18 @@ Images come from opus-level `pics` (or legacy `summary.pics`), draw items, repla
 are converted to HTTPS before rendering.
 Custom emoji from rich-text nodes are kept separately as `extra.emojis` and rendered
 inline, not treated as post photos. Browser media extraction excludes emoji and avatars.
+The browser reader waits for cards rather than an empty feed container, captures before
+scrolling and after each viewport step, and merges captures by string ID within that page
+load. Dynamic polling accepts, persists and publishes each account's new items as soon as
+its check finishes, without waiting for other accounts or automatic history backfill.
+Click-only cards may have no permalink anchor. Their string ID is read from the card's
+own loaded Vue props/data or DOM ID attributes, without requesting an API. Canonical
+feed data is passed through the existing item parser, retaining text, cover and publish
+time; an account mismatch is rejected and the card's ID takes precedence over quoted links.
+Sync reports preserve a first-page parsing failure alongside the browser-only history
+limitation instead of replacing the actual failure with the backfill explanation.
+The ordinary polling window skips newly fetched out-of-window items; it does not delete
+saved records. Its logs explicitly distinguish this filter from calendar-day cleanup.
 
 **bilibiliLive** — `room/v1/Room/get_info`. Emits `live_start` / `live_end` and
 maintains `state.live`, `state.startedAt`, `state.lastCover`. `live_time` is parsed as China
@@ -457,8 +469,11 @@ interaction caused a user-visible bug (v1.6.8):
 
 On desktop and in the web/Android host, all alert kinds are rendered locally as a PNG
 containing the author, event, source, post title and text, and applicable live timing.
-Telegram receives that image via `sendPhoto` with only the author and original link in
-the caption. Original post images or video are not embedded in the generated card; use
+Telegram receives that image via `sendPhoto` with a short caption containing the event
+type, author and original link (for example, `【直播开播】 Kanoa` followed by the room URL).
+The event label is shared with the card heading, so the alert's nature is visible without
+opening the image; post bodies are not repeated in the caption.
+Original post images or video are not embedded in the generated card; use
 the link to view them. Cards are limited to 96 body lines, with an explicit truncation
 notice directing readers to the original. Generation or upload failures are logged and
 reported as failures rather than silently sending a long text message.

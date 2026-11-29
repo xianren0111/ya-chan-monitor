@@ -563,7 +563,7 @@ test('card content is bounded so the caption cannot become a wall again', () => 
   assert.ok(cap.includes('https://t.bilibili.com/1'), 'link survives trimming');
 });
 
-test('generated alert cards upload the full content with a short plain caption', async () => {
+test('generated alert cards upload the full content with a short typed caption and original link', async () => {
   const { cardFields } = require('../src/core/telegramCard');
   const original = '长正文 <&> '.repeat(80);
   let rendered;
@@ -586,9 +586,31 @@ test('generated alert cards upload the full content with a short plain caption',
   assert.match(calls[0].url, /sendPhoto$/);
   const multipart = calls[0].body.toString('utf8');
   assert.match(multipart, /filename="card\.png"/);
-  assert.match(multipart, /A & B\nhttps:\/\/x\.com\/a\/1/);
+  assert.match(multipart, /【新推文】 A & B\nhttps:\/\/x\.com\/a\/1/);
   assert.doesNotMatch(multipart, /长正文/);
   assert.match(multipart, /name="disable_notification"\r\n\r\ntrue/);
+});
+
+test('card captions identify notification kinds without repeating the post body', () => {
+  const { shortCaption } = require('../src/core/telegramCard');
+  const cases = [
+    ['live_start', 'bilibiliLive', '直播开播'],
+    ['live_end', 'youtube', '已下播'],
+    ['live_update', 'bilibiliLive', '直播信息更新'],
+    ['live_upcoming', 'youtube', '直播预告'],
+    ['video', 'youtube', '新视频'],
+    ['post', 'bilibiliDynamic', '新动态'],
+    ['post', 'twitter', '新推文'],
+    ['post', 'youtube', '社区动态'],
+    ['post', 'qq', 'QQ 消息'],
+  ];
+  for (const [kind, source, event] of cases) {
+    assert.equal(shortCaption({ kind, source, name: 'A <&> B', text: '正文'.repeat(500), url: 'https://example.com/post' }),
+      `【${event}】 A <&> B\nhttps://example.com/post`);
+  }
+  const caption = shortCaption({ event: '自定义'.repeat(100), name: '名字'.repeat(100), url: 'https://example.com/' + 'a'.repeat(830) });
+  assert.ok(caption.length <= 1024);
+  assert.ok(caption.endsWith('a'.repeat(830)), 'the original link stays intact');
 });
 
 test('generated card upload failures are reported without claiming success', async () => {
@@ -742,7 +764,7 @@ test('web card uploads use FormData and reject a Telegram ok:false response', as
     const result = await bot.sendAlert({ name: 'A', text: '正文', url: 'https://x.com/a/1' });
     assert.equal(result.ok, false);
     assert.match(result.error, /rejected/);
-    assert.equal(form.get('caption'), 'A\nhttps://x.com/a/1');
+    assert.equal(form.get('caption'), '【新内容】 A\nhttps://x.com/a/1');
     assert.equal(form.get('photo').name, 'card.png');
   } finally {
     if (previous === undefined) delete global.document;

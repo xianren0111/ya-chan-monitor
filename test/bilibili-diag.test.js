@@ -93,6 +93,157 @@ test('Bilibili browser-only dynamic failures are explicit and do not fall back t
   assert.match(r.hint, /不会自动调用 API/);
 });
 
+test('click-only Bilibili cards read their own string ID and content from loaded Vue data or DOM attributes', async () => {
+  const id = '1234567890123456789';
+  const raw = rawDyn(id, '11月29日 20:00 START · 直播预约');
+  raw.id_str = id;
+  raw.modules.module_author.pub_ts = Math.floor(Date.now() / 1000);
+  raw.modules.module_dynamic.major = { draw: { items: [{ src: 'https://img.example/cover.jpg' }] } };
+  const states = [
+    { __vue__: { $props: { item: raw } } },
+    { __vue__: { $data: { item: raw } } },
+    { __vueParentComponent: { props: { item: raw } } },
+    { getAttribute: (name) => name === 'data-did' ? id : null },
+  ];
+  for (const state of states) {
+    const ctx = ctxOf(async () => { assert.fail('read loaded page data, never call API'); }, {
+      cfg: { strategy: 'browser' },
+      browser: { available: true, read: async (_url, opts) => JSON.parse(vm.runInNewContext(opts.script, {
+        document: { title: '动态', body: { innerText: '会员' }, querySelectorAll: () => [{
+          ...state, querySelector: (selector) => selector.startsWith('a[') ? null : { innerText: 'Visible text' },
+          querySelectorAll: () => [],
+        }] },
+      })) },
+    });
+    const result = await bd.check(ctx);
+    assert.equal(result.ok, true);
+    assert.equal(result.items[0].nativeId, id);
+    assert.equal(result.items[0].url, `https://t.bilibili.com/${id}`);
+    if (!state.getAttribute) {
+      assert.equal(result.items[0].text, raw.modules.module_dynamic.desc.text);
+      assert.deepEqual(result.items[0].images, ['https://img.example/cover.jpg']);
+      assert.equal(result.items[0].ts, raw.modules.module_author.pub_ts * 1000);
+    }
+  }
+});
+
+test('loaded Bilibili card identity wins over a quoted link and unrelated channel state is rejected', async () => {
+  const id = '1234567890123456789';
+  const raw = { ...rawDyn(id, 'Own post'), id_str: id };
+  let quoted = true;
+  const ctx = ctxOf(async () => { assert.fail('no HTTP'); }, {
+    cfg: { strategy: 'browser' },
+    browser: { available: true, read: async (_url, opts) => JSON.parse(vm.runInNewContext(opts.script, {
+      document: { title: '动态', body: { innerText: '会员' }, querySelectorAll: () => [{
+        __vueParentComponent: { props: { item: raw } },
+        querySelector: (selector) => selector.startsWith('a[')
+          ? quoted ? { href: 'https://t.bilibili.com/1234567890123456788' } : null
+          : { innerText: 'Visible text' },
+        querySelectorAll: () => [],
+      }] },
+    })) },
+  });
+  assert.equal((await bd.check(ctx)).items[0].nativeId, id);
+  quoted = false;
+  raw.modules.module_author.mid = 688053738;
+  const rejected = await bd.check(ctx);
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.items.length, 0);
+  assert.match(rejected.detail, /网页结构变化/);
+});
+
+test('browser sync retains the missing-ID failure instead of replacing it with the history limitation', async (t) => {
+  const { WebStore } = require('../src/web/webStore');
+  const m = new Manager({
+    store: new WebStore({ backend: { getItem: () => null, setItem() {}, removeItem() {} } }),
+    http: async () => { assert.fail('no API fallback'); },
+    browser: { available: true, read: async () => ({ logged: true, out: [{ id: '', text: 'Missing ID' }] }) },
+  });
+  t.after(() => m.stop());
+  m.settings.bilibiliDynamic = { enabled: true, strategy: 'browser', accounts: [{ key: '1377545740' }] };
+  const result = await m.resync('bilibiliDynamic', { days: 7 });
+  const account = result.results[0].accounts[0];
+  assert.equal(account.ok, false);
+  assert.equal(account.fetched, 0);
+  assert.match(account.note, /网页结构变化/);
+  assert.match(account.note, /不调用历史 API/);
+});
+
+test('Bilibili browser polling retains newest cards removed by scrolling and resets on the next page load', async () => {
+  let pass = 0;
+  const ctx = ctxOf(async () => { assert.fail('no API calls'); }, {
+    cfg: { strategy: 'browser' },
+    browser: {
+      available: true,
+      read: async (url, opts) => {
+        assert.equal(opts.captureEachScroll, true);
+        assert.equal(opts.scrollViewport, true);
+        assert.ok(!opts.waitSelector.split(', ').includes('.feed-list'), 'wait for cards, not an empty container');
+        let visible = [];
+        const context = vm.createContext({
+          document: { querySelectorAll: () => visible, title: '动态', body: { innerText: '会员' } },
+        });
+        const card = (id, text) => ({
+          querySelector: (selector) => selector.startsWith('a[')
+            ? { href: `https://t.bilibili.com/${id}` } : { innerText: text },
+          querySelectorAll: () => [],
+        });
+        const snapshots = pass++ === 0
+          ? [[card('1234567890123456789', 'Newest')], [card('1234567890123456789', 'Hydrated newest'), card('1234567890123456788', 'Older')], [card('1234567890123456787', 'Oldest')]]
+          : [[card('1234567890123456790', 'Next poll')], [], []];
+        let result;
+        for (visible of snapshots) result = JSON.parse(vm.runInContext(opts.script, context));
+        return result;
+      },
+    },
+  });
+  const first = await bd.check(ctx);
+  assert.deepEqual(first.items.map((item) => item.nativeId), ['1234567890123456789', '1234567890123456788', '1234567890123456787']);
+  assert.equal(first.items[0].text, 'Hydrated newest');
+  assert.deepEqual((await bd.check(ctx)).items.map((item) => item.nativeId), ['1234567890123456790']);
+});
+
+test('a completed dynamic account is displayed and persisted before a slow account finishes without duplicate alerts', async (t) => {
+  const { WebStore } = require('../src/web/webStore');
+  let release, started;
+  const slow = new Promise((resolve) => { release = resolve; });
+  const slowStarted = new Promise((resolve) => { started = resolve; });
+  const events = [];
+  const m = new Manager({
+    store: new WebStore({ backend: { getItem: () => null, setItem() {}, removeItem() {} } }),
+    onEvent: (type, data) => { if (type === 'item:new') events.push(data); },
+    http: async () => { assert.fail('browser-only must not call HTTP'); },
+    browser: { available: true, read: async (url) => {
+      if (url.includes('/688053738/')) { started(); await slow; return { error: 'Slow page failed' }; }
+      return { logged: true, out: [{ id: '1234567890123456789', text: 'New post', href: 'https://t.bilibili.com/1234567890123456789' }] };
+    } },
+  });
+  t.after(() => { release(); m.stop(); });
+  const touches = [];
+  const touch = m.store.touch.bind(m.store);
+  m.store.touch = (key, value) => { touches.push(key); touch(key, value); };
+  m.settings.bilibiliDynamic = {
+    enabled: true, intervalMs: 0, strategy: 'browser',
+    accounts: [{ key: '1377545740' }, { key: '688053738' }],
+  };
+  const pending = m.check('bilibiliDynamic');
+  try {
+    await slowStarted;
+    await new Promise(setImmediate);
+    assert.equal(m.statuses.bilibiliDynamic.running, true);
+    assert.equal(m.items.length, 1, 'fast account must not wait for the whole polling pass');
+    assert.equal(events.length, 1);
+    assert.ok(touches.includes('items') && touches.includes('state'));
+  } finally {
+    release();
+    await pending;
+  }
+  assert.equal(events.length, 1, 'completing the pass must not republish the post');
+  assert.equal((await m.check('bilibiliDynamic')).items.length, 0, 'a later poll still deduplicates');
+  assert.equal(events.length, 1);
+  assert.equal(m.statuses.bilibiliDynamic.accounts[1].ok, false, 'slow failures remain visible');
+});
+
 test('Bilibili browser room metadata drives start, title update, replay and end without HTTP', async () => {
   const live = require('../src/adapters/bilibiliLive');
   const start = Math.floor(Date.now() / 1000) - 1800;
