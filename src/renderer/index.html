@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light" data-density="comfortable">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src https: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src * data:" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="theme-color" content="#071018" />
+<title>やーちゃん Watch</title>
+<link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+<div id="app">
+<header class="bar">
+  <div class="brand">
+    <span class="logo">やー</span>
+    <div>
+      <h1>やーちゃん Watch</h1>
+      <p class="sub">投稿 &amp; 配信 モニター · posts &amp; live monitor</p>
+    </div>
+  </div>
+  <div class="live-strip" id="liveStrip">
+    <span class="live-dot"></span><span id="liveText">接続確認中…</span>
+  </div>
+  <div class="bar-actions">
+    <div class="viewctl" id="viewCtl" title="字号 / 主题">
+      <button class="btn tiny ghost" id="btnFontDown" title="缩小字号">A−</button>
+      <button class="btn tiny ghost" id="btnFontUp" title="放大字号">A＋</button>
+      <button class="btn tiny ghost" id="btnTheme" title="切换深色 / 浅色">◐</button>
+    </div>
+    <button class="btn" id="btnCheck" title="立即检查全部来源">立即检查</button>
+    <button class="btn" id="btnPause" title="暂停/恢复弹出通知">暂停通知</button>
+    <button class="btn ghost" id="btnSettings" title="设置">⚙︎</button>
+  </div>
+</header>
+
+<main class="layout">
+  <aside class="side">
+    <nav class="tabs" id="tabs">
+      <button class="tab active" data-tab="feed">信息流</button>
+      <button class="tab" data-tab="live">直播看板</button>
+      <button class="tab" data-tab="diag">诊断</button>
+      <button class="tab" data-tab="settings">设置</button>
+    </nav>
+    <ul class="sources" id="sources"></ul>
+    <div class="side-foot">
+      <div class="kv"><span>轮询</span><b id="nextPoll">—</b></div>
+      <div class="kv"><span>数据目录</span><b id="dataDir">—</b></div>
+      <button class="btn tiny ghost" id="btnReadAll">全部标为已读</button>
+    </div>
+  </aside>
+
+  <section class="content">
+    <div class="toolbar">
+      <select id="talentPick" class="pick" title="按人员筛选"></select>
+      <input id="search" type="search" placeholder="搜索标题 / 正文 / 话题…" />
+      <div class="chips" id="chips"></div>
+    </div>
+
+    <div class="viewnav" id="viewNav" hidden></div>
+    <div class="view active" id="view-feed">
+      <div class="feed" id="feed"></div>
+      <div class="empty" id="feedEmpty" hidden>
+        <p>还没有捕获到内容。</p>
+        <p class="hint">首次运行会静默建立基线（不弹窗）。新发布的内容才会提醒；被风控的来源请到「设置 → 浏览器会话」登录一次。</p>
+      </div>
+    </div>
+
+    <div class="view" id="view-live">
+      <div class="live-grid" id="liveGrid"></div>
+      <div class="card">
+        <h3>同时配信 / simulcast</h3>
+        <p class="hint">やーちゃん 通常 YouTube 与 Bilibili 同时直播（<code>live.bilibili.com/25760587</code>），因此任一平台先检测到开播都会置顶提示，避免重复刷屏：同一次开播 3 分钟内只弹一次。</p>
+      </div>
+    </div>
+
+    <div class="view" id="view-diag">
+      <div class="card">
+        <h3>来源健康状态</h3>
+        <table class="tbl" id="diagTable"></table>
+      </div>
+      <div class="card">
+        <h3>事件日志</h3>
+        <pre class="log" id="log"></pre>
+      </div>
+    </div>
+
+    <div class="view" id="view-settings">
+      <div class="settings" id="settings" tabindex="0"></div>
+    </div>
+  </section>
+</main>
+
+<footer class="status">
+  <span id="statusLeft">就绪</span>
+  <span id="statusRight"></span>
+</footer>
+
+</div>
+<div class="toasts" id="toasts"></div>
+<!-- Host resolution, first writer wins (each guards on !window.yw):
+       1. preload (Electron desktop)   2. ../web/out/engine.js (browser / Android WebView, `npm run web:build`)
+       3. demo.js (mock data for UI review)                                       -->
+<script src="../web/out/engine.js"></script>
+<script src="demo.js"></script>
+<script src="timefmt.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

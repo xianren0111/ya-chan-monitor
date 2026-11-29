@@ -1,0 +1,20 @@
+node_modules/
+dist/
+src/web/out/
+.cache/
+
+*.log
+.DS_Store
+yw-data/
+
+# build outputs / signing
+app-web/
+android/.gradle/
+android/**/build/
+android/local.properties
+android/keystore/
+android/app/src/main/assets/public/
+*.jks
+*.keystore
+.env
+.env.*

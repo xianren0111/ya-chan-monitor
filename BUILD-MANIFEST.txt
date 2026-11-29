@@ -1,0 +1,66 @@
+ya-chan-monitor / Yachan Watch
+=============================
+
+VERSION
+-------
+package.json is the version source for desktop output names and Android
+versionName. Android versionCode remains in android/app/build.gradle.
+
+BUILD / RUN (Windows)
+--------------------
+npm ci
+start.bat                     Desktop application
+build.bat --check             Check Windows build prerequisites
+build.bat                     Build portable x64 EXE + ZIP
+build.bat android --check     Check Android prerequisites, no APK build
+build.bat android             Build and verify a signed release APK
+build.bat android --debug     Build a debug APK
+build.bat all                 Explicitly build both platforms
+npm test                      Test suite; some integration tests need network access
+npm run stage -- win --check  Verify staged Windows files and SHA-256 checksums
+
+OUTPUTS
+-------
+dist/                         electron-builder Windows output
+dist/release/                 Selected deliverables and SHA256SUMS.txt
+android/app/build/outputs/apk/ Gradle APK output
+src/web/out/                   Generated browser engine
+app-web/                      Generated Capacitor UI
+.cache/                       Local build-tool caches (override with environment)
+
+Staging never deletes older outputs or runtime data. It fails if any selected
+artifact is missing or empty; it does not substitute unsigned/debug APKs.
+Windows builds do not need Java, Android SDK, or Android signing credentials.
+
+ANDROID PREREQUISITES
+--------------------
+JDK 17 (JAVA_HOME); Android SDK Platform 34 and Build-Tools 34.0.0 (ANDROID_HOME).
+Gradle 8.2.1 runs through the included wrapper. JDK 21 is not supported by it.
+Release signing uses local environment variables only:
+YACHAN_KEYSTORE_FILE, YACHAN_KEYSTORE_PASSWORD, YACHAN_KEY_ALIAS,
+YACHAN_KEY_PASSWORD. Keep the signing key outside source control. Reuse the
+same key when upgrading an installed release. Never put passwords in source.
+The builder verifies release APK signatures with apksigner before staging.
+See docs/android.md for setup. APK compilation is deferred for now.
+
+RUNTIME DATA
+------------
+Windows: %APPDATA%\yachan-watch (override with YW_DIR).
+Builds and staging do not change settings, monitored accounts, or archives.
+
+SOURCE
+------
+src/core/      Engine, storage, notifications, forwarding
+src/adapters/  Platform adapters
+src/main/      Electron desktop, local bridge and LAN server
+src/preload/   Renderer IPC surface
+src/renderer/  Shared UI
+src/web/       Browser/WebView engine
+scripts/       Builders, staging, diagnostics, QQ capture
+test/          Automated tests
+assets/        Icons and fixtures
+android/       Capacitor Android source; generated output is ignored
+
+DOCUMENTATION / LICENSE
+-----------------------
+README.md, docs/APPLICATION.md, docs/android.md, LICENSE

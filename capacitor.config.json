@@ -1,0 +1,20 @@
+{
+  "appId": "ai.qwenwork.yachanwatch",
+  "appName": "やーちゃん Watch",
+  "webDir": "app-web",
+  "backgroundColor": "#071018",
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false,
+    "backgroundColor": "#071018"
+  },
+  "server": {
+    "androidScheme": "https",
+    "hostname": "yachan.local"
+  },
+  "plugins": {
+    "CapacitorHttp": { "enabled": true },
+    "LocalNotifications": { "smallIcon": "ic_stat_icon_config_sample", "iconColor": "#ff5f6d" }
+  }
+}

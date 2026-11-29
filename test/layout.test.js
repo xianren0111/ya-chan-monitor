@@ -1,0 +1,252 @@
+'use strict';
+/**
+ * Structural guards for the "cannot scroll to the YouTube options" bug:
+ * zooming a vh-sized layout / a scroll container while html,body are
+ * overflow:hidden pushed the pane past the window with no scrollable ancestor.
+ */
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('node:vm');
+
+const R = (f) => fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', f), 'utf8');
+const css = R('styles.css');
+const appjs = R('app.js');
+const html = R('index.html');
+
+function resyncControls() {
+  const nodes = { resyncPanel: {} };
+  const sourceButtons = [];
+  const createNode = () => {
+    const node = { dataset: {}, value: '', append() {}, appendChild(child) {
+      if (child.dataset.rsrc) sourceButtons.push(child);
+    }, setAttribute() {} };
+    Object.defineProperty(node, 'id', { set(id) { nodes[id] = node; } });
+    return node;
+  };
+  const state = {
+    settings: { general: { backfillDays: 7 } },
+    resync: { running: false, live: {} },
+  };
+  const context = vm.createContext({
+    store: state, api: { resync() {} },
+    SOURCE_META: { twitter: { icon: 'X', label: 'Twitter' } },
+    $: (id) => nodes[id],
+    el: createNode,
+    input: (type, value, attrs) => Object.assign(createNode(), attrs, { value: String(value) }),
+    esc: (value) => value,
+    document: {
+      querySelector: () => createNode(),
+      querySelectorAll: (selector) => selector === '[data-rsrc]' ? sourceButtons : [],
+    },
+  });
+  vm.runInContext(appjs.slice(appjs.indexOf('const RS_DAYS ='), appjs.indexOf('function resyncDoneText()')), context);
+  context.buildResyncControls();
+  return { context, nodes, state, sourceButtons };
+}
+
+test('resync input retains edits and immediately updates the button and requested days', () => {
+  const { context, nodes, state, sourceButtons } = resyncControls();
+  const input = nodes.resyncDays;
+  for (const value of ['3', '30']) {
+    input.value = value;
+    input.oninput();
+    assert.equal(input.value, value, 'typing must not reset the input to the saved setting');
+    assert.ok(nodes.btnResyncAll.textContent.includes(` ${value} `));
+    assert.equal(context.rsRunDays(), Number(value));
+    assert.ok(sourceButtons[0].title.includes(` ${value} `));
+  }
+  context.syncResyncControls();
+  assert.equal(input.value, '30', 'progress/settings redraws preserve the per-run edit');
+  assert.equal(state.settings.general.backfillDays, 7, 'per-run edits are not saved');
+});
+
+test('resync defaults update together and out-of-range edits normalize on blur', () => {
+  const { context, nodes, state } = resyncControls();
+  state.settings.general.backfillDays = 14;
+  context.syncResyncControls();
+  assert.equal(nodes.resyncDays.value, '14');
+  assert.ok(nodes.btnResyncAll.textContent.includes(' 14 '));
+  nodes.resyncDays.value = '400';
+  nodes.resyncDays.oninput();
+  nodes.resyncDays.onchange();
+  assert.equal(nodes.resyncDays.value, '365');
+  assert.ok(nodes.btnResyncAll.textContent.includes(' 365 '));
+  assert.equal(context.rsRunDays(), 365);
+  assert.equal(state.settings.general.backfillDays, 14);
+});
+
+test('custom emoji render inline without exposing metadata as unescaped HTML', () => {
+  const context = vm.createContext({ store: { keywords: ['hello'] } });
+  vm.runInContext(
+    appjs.slice(appjs.indexOf('const esc ='), appjs.indexOf('const fmtNum =')) +
+    appjs.slice(appjs.indexOf('function highlight('), appjs.indexOf('function titleOf(')),
+    context
+  );
+  const code = '[tv_smile]';
+  const html = context.postTextHtml({
+    text: `hello ${code} ${code} <script>`,
+    extra: { emojis: [
+      { text: code, url: 'https://i0.hdslb.com/bfs/emote/smile.png?a=1&b=2' },
+      { text: '<script>', url: 'javascript:alert(1)' },
+    ] },
+  });
+  assert.equal((html.match(/class="inline-emoji"/g) || []).length, 2);
+  assert.ok(html.includes('<mark>hello</mark>'), 'keyword highlighting is retained outside emoji');
+  assert.ok(html.includes('a=1&amp;b=2'));
+  assert.ok(html.includes('&lt;script&gt;'));
+  assert.ok(!html.includes('javascript:'));
+  assert.equal(context.postTextHtml({ text: code }), code, 'missing emoji metadata keeps the original code visible');
+});
+
+test('archived Twitter quotes display compact gaps without dropping text or paragraph breaks', () => {
+  const context = vm.createContext({ store: { keywords: [] } });
+  vm.runInContext(
+    appjs.slice(appjs.indexOf('const esc ='), appjs.indexOf('const fmtNum =')) +
+    appjs.slice(appjs.indexOf('function highlight('), appjs.indexOf('function titleOf(')),
+    context
+  );
+  const text = 'Own comment\r\n\r\n[引用] Name\r\n' + '\r\n \t'.repeat(16) +
+    '\r\n@quoted\r\n\r\nFull quoted body\r\nSecond line\r\n\r\nFinal paragraph <end>';
+  assert.equal(context.postTextHtml({ source: 'twitter', text }),
+    'Own comment\n\n[引用] Name\n\n@quoted\n\nFull quoted body\nSecond line\n\nFinal paragraph &lt;end&gt;');
+  assert.equal(context.postTextHtml({ source: 'bilibiliDynamic', text }), context.highlight(text),
+    'other sources retain their original formatting');
+});
+
+test('video cards hide saved descriptions but keep posts, stream titles and history durations', () => {
+  const context = vm.createContext({
+    store: { keywords: [] }, SOURCE_META: { youtube: { label: 'YouTube', icon: 'YT', cls: 'yt' } },
+    el: () => ({ querySelector: () => null, querySelectorAll: () => [], addEventListener() {} }),
+    whoHtml: () => 'Owner', kindLabel: (kind) => kind, fmtDateTime: () => 'Date',
+    fmtShort: () => 'Date', rel: () => 'Recent', fmtNum: String, liveTimesHtml: () => '<div>Stream timing</div>',
+  });
+  vm.runInContext(
+    appjs.slice(appjs.indexOf('const esc ='), appjs.indexOf('const fmtNum =')) +
+    appjs.slice(appjs.indexOf('function highlight('), appjs.indexOf('function titleOf(')) +
+    appjs.slice(appjs.indexOf('function itemNode('), appjs.indexOf('function renderLive(')),
+    context
+  );
+  const item = {
+    source: 'youtube', kind: 'video', title: 'Stream archive', text: 'Long saved description',
+    images: ['https://i.ytimg.com/vi/example/hq.jpg'], url: 'https://www.youtube.com/watch?v=example',
+    metrics: { views: 123 }, ts: Date.now(),
+  };
+  const html = context.itemNode(item).innerHTML;
+  assert.ok(!html.includes('Long saved description'));
+  assert.ok(!html.includes('class="itext'));
+  assert.ok(html.includes('Stream archive') && html.includes(item.images[0]) && html.includes(item.url));
+  assert.ok(html.includes('123'));
+  for (const source of ['bilibiliDynamic', 'twitter']) {
+    assert.ok(!context.itemNode({ ...item, source }).innerHTML.includes(item.text));
+  }
+  for (const variant of [
+    { kind: 'post', text: 'Community post content' },
+    { kind: 'live_start', text: 'Current stream title' },
+    { kind: 'live_end', text: 'Finished stream title' },
+    { extra: { via: 'history' }, text: 'Duration 2:30:00' },
+    { source: 'twitter', kind: 'post', text: 'Unchanged post text' },
+  ]) {
+    assert.ok(context.itemNode({ ...item, ...variant }).innerHTML.includes(variant.text));
+  }
+});
+
+test('layout: no vh-derived height on the shell, so body zoom cannot overflow it', () => {
+  assert.ok(!/\.layout\{[^}]*100vh/.test(css), '.layout must not use vh heights');
+  assert.ok(/\.layout\{[^}]*flex:1 1 auto/.test(css), '.layout should be flex-sized inside #app');
+  assert.ok(/\.layout\{[^}]*min-height:0/.test(css), 'min-height:0 is required for a scrollable flex child');
+});
+
+test('layout: scroll containers are never zoomed themselves', () => {
+  // the scale is applied to children/leaf boxes only
+  const zoomRules = [...css.matchAll(/([^{}\n]+)\{[^}]*zoom:var\(--fz\)/g)].map((m) => m[1].trim());
+  assert.ok(zoomRules.length >= 4, 'expected several zoom rules, got ' + zoomRules.join(', '));
+  for (const sel of zoomRules) {
+    assert.ok(!/(^|[, >])\.(content|sources)(?=,|$| >)/.test(sel) || /> *\./g.test(sel), `scroll container must not be zoomed directly: ${sel}`);
+    assert.ok(!sel.includes('html') && !sel.includes(' body'), `shell must not be zoomed: ${sel}`);
+  }
+  // every zoom rule ends in a child selector or a non-scrolling box
+  assert.ok(css.includes('.content > .toolbar,.content > .view{zoom:var(--fz)}'), 'content children carry the scale, not .content');
+  assert.ok(css.includes('.side > .sources > .src{zoom:var(--fz)}'), 'source list items carry the scale, not .sources');
+});
+
+test('layout: html and body stay clipped but #app owns the overflow', () => {
+  assert.ok(/html,body\{height:100%;overflow:hidden\}/.test(css), 'window itself must not gain a phantom scrollbar');
+  assert.ok(/#app\{[\s\S]*?height:100%;width:100%;/.test(css), '#app fills the viewport');
+  assert.ok(/\.content\{[^}]*overflow:auto/.test(css), '.content is the pane scroller');
+  assert.ok(/\.content\{[^}]*scrollbar-gutter:stable/.test(css), 'gutter reserved so the scrollbar is always visible');
+});
+
+test('renderer: font scale writes --fz instead of zooming body', () => {
+  // body zoom must appear ONLY as the documented fallback when #app is missing
+  const bodyZoomAssigns = [...appjs.matchAll(/document\.body\.style\.zoom\s*=/g)].length;
+  assert.ok(bodyZoomAssigns <= 1, 'at most one body-zoom fallback, found ' + bodyZoomAssigns);
+  const lines = appjs.split('\n');
+  lines.forEach((l, i) => {
+    if (/document\.body\.style\.zoom\s*=/.test(l)) {
+      assert.ok(/root === document\.body|else /.test(l) || /fallback /.test(lines[i - 1] || ''), `body zoom must be conditional (line ${i + 1}): ${l.trim()}`);
+    }
+  });
+  assert.ok(appjs.includes("root.style.setProperty('--fz'"), 'scale is written as --fz on #app');
+  assert.ok(/Math\.max\(85, Math\.min\(180/.test(appjs), 'fontScale clamped to 85..180');
+  assert.ok(html.includes('<div id="app">'), '#app wrapper exists');
+});
+
+test('renderer: settings pane is reachable without a wheel', () => {
+  assert.ok(appjs.includes('function renderViewNav'), 'jump bar exists');
+  assert.ok(appjs.includes("'全部折叠'"), 'collapse-all control exists');
+  assert.ok(appjs.includes("'回到顶部'"), 'back-to-top control exists');
+  assert.ok(html.includes('id="settings" tabindex="0"'), 'pane is keyboard-focusable');
+  assert.ok(appjs.includes("'PageDown'") && appjs.includes("sc.scrollTop +="), 'keyboard scrolling fallback present');
+});
+
+/* ---------- Material 3 layer (v1.5.0) ---------- */
+
+test('M3 tokens and the two layout modes exist in CSS', () => {
+  for (const tok of ['--md-sys-color-surface-1', '--md-sys-color-outline-variant', '--md-sys-radius-m', '--md-sys-eval-1', '--sp-3']) {
+    assert.ok(css.includes(tok), `missing token ${tok}`);
+  }
+  assert.ok(css.includes('.feed--grid'), 'grid mode class defined');
+  assert.ok(css.includes('.feed .irail'), 'leading media rail defined');
+  assert.ok(css.includes('.feed--grid .daydiv'), 'day dividers must span the grid, or columns appear to swap');
+  assert.ok(css.includes('.feed--compact .item'), 'compact density has explicit metrics');
+});
+
+test('a card renders exactly one timestamp and a media rail', () => {
+  const start = appjs.indexOf('rail + `<header class="ihead">');
+  assert.ok(start > 0, 'the main card must include the rail element');
+  const card = appjs.slice(start, appjs.indexOf('// CSP-safe', start));
+  assert.equal((card.match(/fmtDateTime\(it\.ts\)/g) || []).length, 1, 'only the header tooltip may print an absolute time');
+  assert.ok(card.includes('\u23f1 \u65f6\u95f4\u672a\u77e5'), 'unknown time is stated instead of showing the pull moment');
+});
+
+test('renderFeed guards settings before first paint', () => {
+  const at = appjs.indexOf('function renderFeed()');
+  const f = appjs.slice(at, at + 900);
+  assert.ok(f.includes('(store.settings && store.settings.general) || {}'), 'unguarded settings read blanked the feed once');
+});
+
+test('a dead hotlinked thumbnail falls back to the source glyph', () => {
+  assert.ok(appjs.includes("const railImg = n.querySelector('.irail img')"), 'rail image error handler present');
+});
+
+test('the owner line always names a person and never dangles', () => {
+  assert.ok(appjs.includes('function displayName('), 'resolver exists');
+  assert.ok(appjs.includes("return '未命名账号'"), 'final fallback is a name, not空白');
+  assert.ok(appjs.includes('<span class="who">${whoHtml(it)}</span>'), 'cards use the resolver');
+  assert.ok(!appjs.includes("${esc(talentName(it))}</span> · <b>"), 'no hard-coded separator that can dangle');
+  assert.ok(css.includes('.feed .who .tn'), 'name has its own style');
+});
+
+test('every remote <img> suppresses the referer (i0.hdslb.com 403s otherwise)', () => {
+  const imgs = appjs.match(/<img\b[^>]*/g) || [];
+  assert.ok(imgs.length >= 2, 'feed renders img tags');
+  const missing = imgs.filter((t) => !/referrerpolicy="no-referrer"/.test(t));
+  assert.deepEqual(missing, [], `imgs without referrerpolicy: ${missing.map((m) => m.slice(0, 60))}`);
+});
+
+test('card header prints the person once, not twice', () => {
+  assert.ok(appjs.includes('function tailFor('), 'tail de-dup helper exists');
+  assert.ok(appjs.includes('tailFor(item, rawName)'), 'whoHtml uses it');
+});

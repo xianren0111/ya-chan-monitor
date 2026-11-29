@@ -1,0 +1,97 @@
+{
+  "name": "yachan-watch",
+  "productName": "やーちゃん Watch",
+  "version": "1.6.10",
+  "description": "Desktop monitor for やーちゃん's X / Bilibili / YouTube / QQ Channel posts and live streams",
+  "main": "src/main/main.js",
+  "author": "Wang Jian",
+  "license": "MIT",
+  "private": true,
+  "type": "commonjs",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "electron .",
+    "probe": "node scripts/probe.js",
+    "headless": "node scripts/headless.js",
+    "webdev": "node scripts/serve-preview.js",
+    "dist": "node scripts/build-apps.js win",
+    "dist:win": "node scripts/build-apps.js win",
+    "build": "node scripts/build-apps.js",
+    "build:check": "node scripts/build-apps.js win --check",
+    "test": "node --test test/*.test.js test/selftest.js",
+    "qq:test": "node scripts/qq-example-push.js",
+    "postinstall": "echo installed. run: npm start",
+    "preview": "node scripts/serve-preview.js",
+    "phone:demo": "node scripts/phone-demo.js",
+    "web:build": "node scripts/build-web.js",
+    "web:serve": "node scripts/serve-preview.js --web",
+    "web:check": "node scripts/webview-check.js",
+    "android:prepare": "npm run web:build && node scripts/android-notes.js",
+    "web:ui": "node scripts/build-webui.js",
+    "android:add": "npm run web:build && npm run web:ui && cap add android",
+    "android:sync": "npm run web:build && npm run web:ui && cap sync android",
+    "android:build": "node scripts/build-apps.js android --debug",
+    "release:win": "node scripts/build-apps.js win",
+    "release:android": "node scripts/build-apps.js android",
+    "release": "npm test && node scripts/build-apps.js all",
+    "stage": "node scripts/stage-artifacts.js"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8",
+    "esbuild": "^0.28.0",
+    "@capacitor/android": "6.2.4",
+    "@capacitor/cli": "6.2.4",
+    "@capacitor/core": "6.2.4",
+    "@capacitor/local-notifications": "6.1.3",
+    "@capacitor/status-bar": "6.0.3"
+  },
+  "build": {
+    "appId": "ai.qwenwork.yachanwatch",
+    "productName": "やーちゃん Watch",
+    "files": [
+      "src/**/*",
+      "assets/**/*",
+      "app-web/**/*",
+      "scripts/qq-watch-*.ps1",
+      "package.json"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": [
+        "portable",
+        "zip"
+      ],
+      "icon": "assets/icon.png",
+      "artifactName": "yachan-watch-${version}-win-${arch}.${ext}",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "asar": true,
+    "electronDist": "node_modules/electron/dist",
+    "portable": {
+      "artifactName": "yachan-watch-${version}-portable.exe",
+      "requestExecutionLevel": "user"
+    },
+    "asarUnpack": [
+      "node_modules/ws/**"
+    ]
+  },
+  "files": [
+    "src",
+    "assets",
+    "package.json",
+    "app-web"
+  ],
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

@@ -1,0 +1,670 @@
+'use strict';
+/** Telegram bot: transport handling, splitting, and the command layer. No network. */
+const test = require('node:test');
+const assert = require('node:assert');
+const { TelegramBot, splitText, escHTML, LIMIT, alertCaption, CAPTION_LIMIT } = require('../src/core/telegram');
+
+function fake(opts = {}) {
+  const calls = [];
+  const http = async (url, o) => {
+    const body = o.body ? JSON.parse(o.body) : {};
+    calls.push({ url: String(url), method: o.method, body, timeoutMs: o.timeoutMs, retries: o.retries });
+    const m = String(url).split('/').pop();
+    const handler = (opts.routes || {})[m];
+    if (handler) return handler(body, calls.length);
+    if (opts.always) return opts.always(m, body);
+    return { ok: true, status: 200, json: { ok: true, result: opts.result } };
+  };
+  const logs = [];
+  const state = opts.state || {};
+  const bot = new TelegramBot({
+    http,
+    state,
+    getConfig: () => opts.config || { forward: { telegramToken: 'TOK', telegramChat: '111' }, telegram: { pollTimeout: 2, ...(opts.telegram || {}) } },
+    log: (m, l) => logs.push([m, l]),
+    hooks: opts.hooks || {},
+  });
+  return { bot, calls, logs, state };
+}
+
+test('splitText respects the 4096 cap and prefers clean boundaries', () => {
+  const parts = splitText('x'.repeat(LIMIT + 10));
+  assert.ok(parts.every((p) => p.length <= LIMIT), 'no chunk over the hard limit');
+  assert.equal(parts.join('').replace(/\s/g, '').length, LIMIT + 10, 'nothing dropped');
+  const lines = Array.from({ length: 300 }, (_, i) => `line ${i} ${'y'.repeat(30)}`).join('\n');
+  const p2 = splitText(lines);
+  assert.ok(p2.every((p) => p.length <= LIMIT));
+  assert.ok(p2[0].endsWith('y'.repeat(30)), 'splits on a newline, not mid-line');
+});
+
+test('escHTML neutralises markup without eating the text', () => {
+  assert.equal(escHTML('<script>'), '&lt;script&gt;');
+  assert.equal(escHTML('a & b'), 'a &amp; b');
+  assert.equal(escHTML(null), '');
+});
+
+test('send() posts to sendMessage with the configured chat', async () => {
+  const { bot, calls } = fake();
+  const r = await bot.send('新视频：<b>测试</b> & more', { link: 'https://youtu.be/x' });
+  assert.equal(r.ok, true);
+  assert.match(calls[0].url, /\/botTOK\/sendMessage$/);
+  assert.equal(calls[0].body.chat_id, '111');
+  assert.equal(calls[0].body.parse_mode, 'HTML');
+  assert.equal(calls[0].body.text, '新视频：&lt;b&gt;测试&lt;/b&gt; &amp; more\nhttps://youtu.be/x');
+});
+
+test('send() splits a very long alert into several messages', async () => {
+  const { bot, calls } = fake();
+  const r = await bot.send('啊'.repeat(9000));
+  assert.equal(r.ok, true);
+  assert.ok(calls.length >= 3, `expected >=3 sendMessage calls, got ${calls.length}`);
+  assert.ok(calls.every((c) => c.body.text.length <= LIMIT));
+});
+
+test('429 uses Telegram’s retry_after instead of hammering', async () => {
+  let n = 0;
+  const { bot, calls } = fake({
+    always: (m) => {
+      n++;
+      if (n === 1) return { ok: false, status: 429, json: { ok: false, description: 'Too Many Requests', parameters: { retry_after: 1 } } };
+      return { ok: true, status: 200, json: { ok: true, result: {} } };
+    },
+  });
+  const r = await bot.send('busy?');
+  assert.equal(r.ok, true, 'the bounded retry succeeds');
+  assert.equal(calls.length, 2);
+});
+
+test('a rejected send reports the server description, not a fake success', async () => {
+  const { bot, logs } = fake({
+    always: () => ({ ok: true, status: 200, json: { ok: false, description: 'chat not found' } }),
+  });
+  const r = await bot.send('hi');
+  assert.equal(r.ok, false);
+  assert.match(r.error, /chat not found/);
+  assert.ok(bot.stats.failed >= 1);
+  void logs;
+});
+
+test('missing token / chat produce actionable Chinese errors', async () => {
+  const a = fake({ config: { forward: { telegramToken: '', telegramChat: '1' }, telegram: {} } });
+  assert.match((await a.bot.send('x')).error, /token/);
+  const b = fake({ config: { forward: { telegramToken: 'T', telegramChat: '' }, telegram: {} } });
+  assert.match((await b.bot.send('x')).error, /chat_id/);
+});
+
+test('getMe maps the bot identity for the 检查 Token button', async () => {
+  const { bot } = fake({ result: { id: 7, username: 'yachan_monitor_bot', first_name: 'Ya-chan Watch', can_delete_messages: true } });
+  const r = await bot.getMe();
+  assert.deepEqual(r, { ok: true, username: 'yachan_monitor_bot', firstName: 'Ya-chan Watch', id: 7, canDelete: true });
+});
+
+test('pollOnce advances the offset by update_id+1 and dispatches commands', async () => {
+  const seen = [];
+  const { bot, calls, state } = fake({
+    result: undefined,
+    routes: {
+      getUpdates: () => ({
+        ok: true,
+        status: 200,
+        json: {
+          ok: true,
+          result: [
+            { update_id: 10, message: { text: '/status', from: { id: 1 }, chat: { id: '111', type: 'private' } } },
+            { update_id: 11, message: { text: '/sync 14', from: { id: 1 }, chat: { id: '111', type: 'private' } } },
+          ],
+        },
+      }),
+      sendMessage: (b) => {
+        seen.push(b.text);
+        return { ok: true, status: 200, json: { ok: true } };
+      },
+    },
+    hooks: {
+      status: async () => '✓ 全部正常',
+      resync: async (src, days) => {
+        assert.equal(src, 'all');
+        assert.equal(days, 14);
+        return { ok: true, days: 14, ms: 900, added: 3, refreshed: 5, results: [{ source: 'youtube', fetched: 8, added: 3, refreshed: 5, pages: 1, note: '' }] };
+      },
+    },
+  });
+  const r = await bot.pollOnce();
+  assert.equal(r.ok, true);
+  assert.equal(r.count, 2);
+  assert.equal(state.offset, 12, 'next poll must resume after the last processed update');
+  assert.equal(seen.length, 2, 'one reply per command');
+  assert.match(seen[0], /全部正常/);
+  assert.match(seen[1], /强制同步完成/);
+  assert.match(seen[1], /近 14 天/);
+  assert.match(seen[1], /youtube：抓取 8，新增 3，刷新 5/);
+  void calls;
+});
+
+test('commands from an unknown chat are refused', async () => {
+  let sent = 0;
+  const { bot } = fake({
+    telegram: { allowChats: ['999'] },
+    routes: {
+      getUpdates: () => ({ ok: true, status: 200, json: { ok: true, result: [{ update_id: 1, message: { text: '/sync 30', from: { id: 5 }, chat: { id: '111' } } }] } }),
+      sendMessage: () => {
+        sent++;
+        return { ok: true, status: 200, json: { ok: true } };
+      },
+    },
+    hooks: { resync: async () => { throw new Error('must not run'); } },
+  });
+  await bot.pollOnce();
+  assert.equal(sent, 1, 'refusal is still one reply');
+  assert.ok(bot.stats.commands === 0, 'a refused command is not counted as executed');
+});
+
+test('a plain group message during bootstrap reports the group id, not as a personal chat', async () => {
+  let captured = '';
+  const { bot, state } = fake({
+    config: { forward: { telegramToken: 'T', telegramChat: '' }, telegram: { bootstrap: true } },
+    routes: {
+      getUpdates: () => ({ ok: true, status: 200, json: { ok: true, result: [{ update_id: 3, message: { text: '你好', from: { id: 77 }, chat: { id: '-100777', type: 'group' } } }] } }),
+      sendMessage: (b) => {
+        captured = b.text;
+        return { ok: true, status: 200, json: { ok: true } };
+      },
+    },
+  });
+  await bot.pollOnce();
+  assert.equal(state.lastChatId, undefined, 'a group id must not become the personal default');
+  assert.equal(state.lastGroupId, '-100777', 'kept as the group id instead');
+  assert.match(captured, /-100777/, 'still tells the user the id to paste');
+  assert.match(captured, /群/, 'and labels it as a group');
+  assert.equal(bot.rememberedChat(), '', '用最近会话 will not silently pick this up as a DM');
+});
+
+test('a plain private message during bootstrap becomes the one-click chat id', async () => {
+  let captured = '';
+  const { bot, state } = fake({
+    config: { forward: { telegramToken: 'T', telegramChat: '' }, telegram: { bootstrap: true } },
+    routes: {
+      getUpdates: () => ({ ok: true, status: 200, json: { ok: true, result: [{ update_id: 4, message: { text: '在', from: { id: 8 }, chat: { id: '555111', type: 'private' } } }] } }),
+      sendMessage: (b) => {
+        captured = b.text;
+        return { ok: true, status: 200, json: { ok: true } };
+      },
+    },
+  });
+  await bot.pollOnce();
+  assert.equal(state.lastChatId, '555111', 'private id is what 用最近会话 should fill');
+  assert.equal(bot.rememberedChat(), '555111');
+  assert.match(captured, /私聊/);
+  assert.ok(!/-100 开头/.test(captured), 'no group warning for a DM');
+});
+
+test('an unknown group command still falls through to authorization, not silent loss', async () => {
+  const replies = [];
+  const { bot } = fake({
+    config: { forward: { telegramToken: 'T', telegramChat: '555111' }, telegram: { allowChats: ['555111'] } },
+    routes: {
+      getUpdates: () => ({ ok: true, status: 200, json: { ok: true, result: [{ update_id: 5, message: { text: '/nope', from: { id: 8 }, chat: { id: '555111', type: 'private' } } }] } }),
+      sendMessage: (b) => {
+        replies.push(b.text);
+        return { ok: true, status: 200, json: { ok: true } };
+      },
+    },
+  });
+  await bot.pollOnce();
+  assert.match(replies[0], /不认识 \\\/nope|不认识 \/nope/, 'the typo is echoed back');
+  assert.match(replies[0], /\/status/);
+});
+
+test('401 and 409 become a fatal, human-readable stop', async () => {
+  const a = fake({ routes: { getUpdates: () => ({ ok: false, status: 401, json: { ok: false, description: 'Unauthorized' } }) } });
+  await a.bot.pollOnce();
+  assert.match(a.state.fatal, /token 无效/);
+  const b = fake({ routes: { getUpdates: () => ({ ok: false, status: 409, json: { ok: false, description: 'terminated by other getUpdates instance; 409 Conflict' } }) } });
+  await b.bot.pollOnce();
+  assert.match(b.state.fatal, /409/);
+});
+
+test('long polling sets an http timeout larger than the server timeout', async () => {
+  const { bot, calls } = fake({ telegram: { pollTimeout: 25 } });
+  await bot.pollOnce();
+  const g = calls.find((c) => c.url.endsWith('/getUpdates'));
+  assert.ok(g.timeoutMs > (25 + 10) * 1000, 'client must outlast the server hold');
+  assert.equal(g.retries, 0, 'retrying getUpdates would duplicate updates');
+});
+
+test('/latest renders links and dates, /mute drives the notifier hook', async () => {
+  const replies = [];
+  const muted = [];
+  const { bot } = fake({
+    routes: {
+      getUpdates: (b, i) => ({
+        ok: true,
+        status: 200,
+        json: {
+          ok: true,
+          result: i === 1
+            ? [{ update_id: 1, message: { text: '/latest 3', from: { id: 1 }, chat: { id: '111' } } }]
+            : [{ update_id: 2, message: { text: '/mute 15', from: { id: 1 }, chat: { id: '111' } } }],
+        },
+      }),
+      sendMessage: (b) => {
+        replies.push(b.text);
+        return { ok: true, status: 200, json: { ok: true } };
+      },
+    },
+    hooks: {
+      latest: async (n) => {
+        assert.equal(n, 3);
+        return [{ title: '开播 <测试> & "引号"', url: 'https://live.bilibili.com/1&x=2', source: 'bilibiliLive', when: '2026年11月28日 04:00' }];
+      },
+      mute: async (m) => {
+        muted.push(m);
+        return { ok: true };
+      },
+    },
+  });
+  await bot.pollOnce();
+  await bot.pollOnce();
+  assert.match(replies[0], /&lt;测试&gt;/, 'titles are escaped');
+  assert.match(replies[0], /2026年11月28日 04:00/);
+  assert.deepEqual(muted, [15]);
+  assert.match(replies[1], /已静音 15 分钟/);
+});
+
+test('a throwing command hook replies with the error instead of dying', async () => {
+  const replies = [];
+  const { bot, logs } = fake({
+    routes: {
+      getUpdates: () => ({ ok: true, status: 200, json: { ok: true, result: [{ update_id: 9, message: { text: '/now yt', from: { id: 1 }, chat: { id: '111' } } }] } }),
+      sendMessage: (b) => {
+        replies.push(b.text);
+        return { ok: true, status: 200, json: { ok: true } };
+      },
+    },
+    hooks: { check: async () => { throw new Error('network down'); } },
+  });
+  await bot.pollOnce();
+  assert.match(replies[0], /出错/, 'user sees the failure');
+  assert.match(replies[0], /network down/);
+  assert.ok(logs.some((l) => /command failed/.test(l[0])), 'and it is logged');
+});
+
+test('/sync maps short aliases to real source keys', async () => {
+  const asked = [];
+  const { bot } = fake({
+    routes: {
+      getUpdates: () => ({
+        ok: true,
+        status: 200,
+        json: {
+          ok: true,
+          result: [
+            { update_id: 1, message: { text: '/sync 7 yt', from: { id: 1 }, chat: { id: '111' } } },
+            { update_id: 2, message: { text: '/now bili', from: { id: 1 }, chat: { id: '111' } } },
+          ],
+        },
+      }),
+      sendMessage: () => ({ ok: true, status: 200, json: { ok: true } }),
+    },
+    hooks: {
+      resync: async (src, days) => {
+        asked.push(['resync', src, days]);
+        return { ok: true, days, ms: 1, added: 0, refreshed: 0, results: [] };
+      },
+      check: async (src) => {
+        asked.push(['check', src]);
+        return { newCount: 0, detail: '' };
+      },
+    },
+  });
+  await bot.pollOnce();
+  assert.deepEqual(asked, [['resync', 'youtube', 7], ['check', 'bilibiliDynamic']]);
+});
+
+test('start()/stop() run one loop and never stack', async () => {
+  let ticks = 0;
+  const { bot } = fake({
+    routes: {
+      getUpdates: () => {
+        ticks++;
+        return { ok: true, status: 200, json: { ok: true, result: [] } };
+      },
+    },
+    telegram: { pollTimeout: 0 },
+  });
+  const a = await bot.start();
+  const b = await bot.start();
+  assert.equal(a.ok, true);
+  assert.equal(b.already, true, 'a second start must not spawn a second poller');
+  await new Promise((r) => setTimeout(r, 120));
+  bot.stop();
+  assert.equal(bot.running, false);
+  assert.ok(ticks >= 1, 'the loop polled at least once');
+});
+
+test('start() refuses without a token and respects commands:false', async () => {
+  const noTok = fake({ config: { forward: { telegramToken: '', telegramChat: '' }, telegram: {} } });
+  assert.match((await noTok.bot.start()).error, /token/);
+  const off = fake({ telegram: { commands: false } });
+  assert.equal((await off.bot.start()).skipped !== undefined, true);
+  assert.equal(off.bot.running, false);
+});
+
+test('status() exposes what the settings panel renders', async () => {
+  const { bot, state } = fake({ state: { offset: 42, lastChatId: '555', chats: ['111', '555'] } });
+  await bot.pollOnce().catch(() => {});
+  const st = bot.status();
+  assert.equal(st.offset, 42);
+  assert.deepEqual(st.chats, ['111', '555']);
+  assert.equal(st.configured, true);
+  assert.equal(st.lastChatId, '555');
+  assert.equal(st.api, 'https://api.telegram.org');
+  assert.equal(typeof st.stats.sent, 'number');
+});
+
+test('our own echoed messages are ignored (no reply loop)', async () => {
+  let sends = 0;
+  const { bot } = fake({
+    routes: {
+      getUpdates: () => ({ ok: true, status: 200, json: { ok: true, result: [{ update_id: 5, message: { text: '/status', from: { id: 1, is_bot: true }, bot: { is_bot: true }, chat: { id: '111' } } }] } }),
+      sendMessage: () => {
+        sends++;
+        return { ok: true, status: 200, json: { ok: true } };
+      },
+    },
+  });
+  await bot.pollOnce();
+  assert.equal(sends, 0, 'never reply to ourselves');
+});
+
+test('command replies keep real anchors while alert text stays escaped', async () => {
+  const { bot, calls } = fake();
+  await bot.send('<a href="https://x/1">link</a>', { rawHtml: true });
+  await bot.send('<script>alert(1)</script>');
+  assert.equal(calls[0].body.text, '<a href="https://x/1">link</a>', 'markup from our own renderer survives');
+  assert.equal(calls[0].body.parse_mode, 'HTML');
+  assert.equal(calls[1].body.text, '&lt;script&gt;alert(1)&lt;/script&gt;', 'plain text can never inject markup');
+});
+
+test('send() self-repairs a migrated group id and persists the new one', async () => {
+  const asked = [];
+  const replies = [];
+  const { bot } = fake({
+    config: { forward: { telegramToken: 'TOK', telegramChat: '-987654321' }, telegram: {} },
+    routes: {
+      sendMessage: (b) => {
+        asked.push(b.chat_id);
+        if (String(b.chat_id) === '-987654321') {
+          return { ok: true, status: 400, json: { ok: false, description: 'Bad Request: group chat was upgraded to a supergroup chat' } };
+        }
+        replies.push(b.text);
+        return { ok: true, status: 200, json: { ok: true } };
+      },
+    },
+  });
+  bot.hooks.setChatId = async (id) => {
+    asked.push('SET:' + id);
+    return { ok: true };
+  };
+  const r = await bot.send('开播提醒');
+  assert.equal(r.ok, true, 'the retry with -100<prefix> must succeed');
+  assert.equal(r.migratedTo, '-100987654321');
+  assert.deepEqual(asked, ['-987654321', '-100987654321', 'SET:-100987654321'], 'old id, derived id, then persist');
+});
+
+test('the derivation never double-prefixes an already-migrated id', () => {
+  const { migratedChatId } = require('../src/core/telegram');
+  assert.equal(migratedChatId('-100987654321'), '', 'already -100…');
+  assert.equal(migratedChatId('-1001234567890'), '', 'channel style');
+  assert.equal(migratedChatId('555111333'), '', 'a private user id is not a group');
+  assert.equal(migratedChatId('-987654321'), '-100987654321');
+  assert.equal(migratedChatId('junk'), '');
+});
+
+test('when even the derived id fails, the error names both ids', async () => {
+  const { bot } = fake({
+    config: { forward: { telegramToken: 'TOK', telegramChat: '-111222333' }, telegram: {} },
+    always: () => ({ ok: true, status: 400, json: { ok: false, description: 'Bad Request: group chat was upgraded to a supergroup chat' } }),
+  });
+  const r = await bot.send('x');
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.attempted, ['-111222333', '-100111222333']);
+  assert.match(r.note, /\/chatid/);
+});
+
+/* ---------- compact alert format: name / title / cover / link ---------- */
+
+const JPG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(4000, 7)]);
+
+function alertBot(routes) {
+  const calls = [];
+  const http = async (url, o) => {
+    const u = String(url);
+    calls.push({ u, body: o.body, headers: o.headers || {}, raw: !!o.raw, method: o.method });
+    for (const [k, fn] of Object.entries(routes)) if (u.includes(k)) return fn(o);
+    return { ok: true, status: 200, json: { ok: true, result: {} }, text: '', headers: {} };
+  };
+  return {
+    calls,
+    bot: new TelegramBot({
+      http,
+      state: {},
+      getConfig: () => ({ forward: { telegramToken: 'TOK', telegramChat: '42' }, telegram: {} }),
+      log: () => {},
+    }),
+  };
+}
+
+test('sendAlert uses sendPhoto with a compact caption (no body excerpt)', async () => {
+  const { bot, calls } = alertBot({});
+  const r = await bot.sendAlert({
+    emoji: '🔔',
+    name: 'やーちゃん',
+    title: '11月29日 21:00 START！蓝色星原大冒险',
+    image: 'https://i0.hdslb.com/bfs/new_dyn/cover.jpg',
+    url: 'https://t.bilibili.com/123456',
+    text: '这里是很长的正文，绝对不应该出现在通知里'.repeat(20),
+  });
+  assert.equal(r.ok, true);
+  assert.equal(r.mode, 'photo-url');
+  const body = JSON.parse(calls[0].body);
+  assert.match(calls[0].u, /\/sendPhoto$/, 'photo goes through sendPhoto');
+  assert.equal(body.photo, 'https://i0.hdslb.com/bfs/new_dyn/cover.jpg');
+  assert.ok(body.caption.includes('やーちゃん'), 'name present (bold)');
+  assert.ok(body.caption.includes('<b>'), 'name is bolded like a card title');
+  assert.ok(body.caption.includes('11月29日 21:00'), 'the content line is present');
+  assert.ok(body.caption.includes('https://t.bilibili.com/123456'), 'link present');
+  // content is BOUNDED rather than absent: the old complaint was a ~900-char wall
+  assert.ok(!body.caption.includes('绝对不应该出现'.repeat(3)), 'body must not be dumped in full');
+  assert.ok(body.caption.length <= 500, `caption must stay short, got ${body.caption.length}`);
+});
+
+test('the card names the platform and room instead of a bare 直播间 prefix', () => {
+  const live = alertCaption({ kind: 'live_start', source: 'bilibiliLive', accountId: '1764823434', name: '棠果Anthea', title: '开播', url: 'https://live.bilibili.com/1764823434', startTs: Date.now() });
+  assert.match(live, /B站 · 房间 1764823434/, live);
+  const ms = alertCaption({ kind: 'live_start', source: 'missevan', roomId: '869215180', name: 'やーちゃん', title: '开播', url: 'https://fm.missevan.com/live/869215180', startTs: Date.now() });
+  assert.match(ms, /猫耳FM · 房间 869215180/, ms);
+  const post = alertCaption({ kind: 'post', source: 'bilibiliDynamic', name: 'A', title: '标题', text: '内容', url: 'https://t.bilibili.com/1' });
+  assert.match(post, /B站动态/, post);
+  assert.ok(post.includes('https://t.bilibili.com/1'), 'link still shown');
+});
+
+test('when Telegram cannot fetch the CDN image, the app downloads and uploads it', async () => {
+  const { bot, calls } = alertBot({
+    // sendPhoto with a remote URL is refused (hotlink protection on the CDN)
+    '/sendPhoto': (o) => o.body instanceof FormData
+      ? { ok: true, status: 200, json: { ok: true }, text: '', headers: {} }
+      : { ok: false, status: 400, json: { ok: false, description: 'Bad Request: can’t parse file' }, text: '', headers: {} },
+    'i0.hdslb.com': (o) => (o.raw ? { ok: true, status: 200, body: JPG, headers: { 'content-type': 'image/jpeg' } } : { ok: true, status: 200, text: '', json: null, headers: {} }),
+  });
+  const r = await bot.sendAlert({ name: 'やーちゃん', title: '带封面的动态', image: 'https://i0.hdslb.com/bfs/new_dyn/x.jpg', url: 'https://t.bilibili.com/1' });
+  assert.equal(r.ok, true, 'the upload fallback rescues the alert');
+  assert.equal(r.mode, 'photo-upload');
+  const uploads = calls.filter((c) => c.u.includes('/sendPhoto'));
+  assert.ok(uploads.length >= 2, `expected a retry with bytes, got ${uploads.length} sendPhoto calls`);
+  const up = uploads[uploads.length - 1];
+  const usedForm = typeof FormData === 'function' && up.body instanceof FormData;
+  const usedMultipart = !usedForm && Buffer.isBuffer(up.body) && up.body.includes('multipart/form-data');
+  assert.ok(usedForm || usedMultipart, `upload used neither FormData nor multipart (body=${typeof up.body})`);
+  if (usedForm) {
+    assert.equal(up.body.get('chat_id'), '42');
+    assert.ok(String(up.body.get('caption')).includes('带封面的动态'), 'caption preserved through upload');
+    assert.equal(up.body.get('photo').name, 'cover.jpg', 'file part named for Telegram');
+  }
+});
+
+test('no image (or a non-image response) degrades to a short text alert', async () => {
+  const { bot, calls } = alertBot({
+    // Telegram refuses to fetch the hotlink-protected image...
+    '/sendPhoto': () => ({ ok: true, status: 400, json: { ok: false, description: 'Bad Request: can’t parse the photo' }, text: '', headers: {} }),
+    // ...and the URL turns out to serve HTML anyway, so there is nothing to upload
+    'hdslb.com': (o) =>
+      o.raw
+        ? { ok: true, status: 200, body: Buffer.from('<html><body>not an image at all, padding padding padding padding padding padding</body></html>'), headers: { 'content-type': 'text/html' } }
+        : { ok: true, status: 200, text: '', json: null, headers: {} },
+  });
+  const r = await bot.sendAlert({ name: 'やーちゃん', title: '纯文字通知', image: 'https://i0.hdslb.com/notimage', url: 'https://x.com/a/status/1' });
+  assert.equal(r.ok, true);
+  assert.equal(r.mode, 'text');
+  const last = JSON.parse(calls[calls.length - 1].body);
+  assert.match(last.text, /纯文字通知/);
+  assert.match(last.text, /https:\/\/x\.com\/a\/status\/1/);
+  assert.ok(last.text.length < 200, `text alert stays short: ${last.text.length}`);
+});
+
+test('live cards carry the event, the person, and the session span', () => {
+  const now = Date.now();
+  const running = alertCaption({ kind: 'live_start', source: 'bilibiliLive', accountId: '22725947', emoji: '🚨', name: '小小桃纸哟', title: 'B站开播了！', text: '崩铁3.4主线！！', url: 'https://live.bilibili.com/22725947', startTs: now - 179 * 60000 });
+  assert.match(running, /直播开播/, running);
+  assert.ok(running.includes('<b>小小桃纸哟</b>'), 'person is the headline');
+  assert.match(running, /开播 11月\d+日 \d{2}:\d{2}/, 'start time');
+  assert.match(running, /已播 2 小时 59 分/, 'and for how long');
+  const ended = alertCaption({ kind: 'live_end', source: 'bilibiliLive', accountId: '1', emoji: '⏹', name: 'やーちゃん', title: 'B站直播结束', url: 'https://live.bilibili.com/1', startTs: now - 140 * 60000, endTs: now - 20 * 60000 });
+  assert.match(ended, /已下播/);
+  assert.match(ended, /结束 /, 'end time');
+  assert.match(ended, /本场时长 2 小时 0 分/, 'duration computed even when the adapter omitted it');
+});
+
+test('a caller that forgets kind still gets an event line and a name (no anonymous alert)', () => {
+  const now = Date.now();
+  const end = alertCaption({ source: 'bilibiliLive', accountId: '1764823434', name: '棠果Anthea', title: 'B站直播结束', url: 'https://live.bilibili.com/1764823434', startTs: now - 180 * 60000, endTs: now });
+  assert.match(end, /已下播/, 'event inferred from the title/time');
+  assert.match(end, /棠果Anthea/);
+  const start = alertCaption({ source: 'bilibiliLive', accountId: '1', title: '🔴 B站开播了！', url: 'https://live.bilibili.com/1', startTs: now });
+  assert.match(start, /直播开播/);
+  // nothing at all still identifies the source rather than rendering blank
+  const bare = alertCaption({ url: 'https://live.bilibili.com/22725947' });
+  assert.match(bare, /22725947/, bare);
+});
+
+test('card content is bounded so the caption cannot become a wall again', () => {
+  const cap = alertCaption({ kind: 'post', source: 'bilibiliDynamic', name: 'A', title: '图片动态', text: '很长'.repeat(500), url: 'https://t.bilibili.com/1' });
+  assert.ok(cap.length <= 500, `caption grew to ${cap.length}`);
+  assert.ok(cap.includes('https://t.bilibili.com/1'), 'link survives trimming');
+});
+
+test('generated alert cards upload the full content with a short plain caption', async () => {
+  const { cardFields } = require('../src/core/telegramCard');
+  const original = '长正文 <&> '.repeat(80);
+  let rendered;
+  const calls = [];
+  const bot = new TelegramBot({
+    getConfig: () => ({ forward: { telegramToken: 'TOK', telegramChat: '42' }, telegram: {} }),
+    renderCard: async (fields) => {
+      rendered = cardFields(fields);
+      return { buffer: Uint8Array.from([137, 80, 78, 71]), type: 'image/png' };
+    },
+    http: async (url, opts) => {
+      calls.push({ url, ...opts });
+      return { ok: true, status: 200, json: { ok: true } };
+    },
+  });
+  const res = await bot.sendAlert({ kind: 'post', source: 'twitter', name: 'A & B', title: '标题', text: original, url: 'https://x.com/a/1', silent: true });
+  assert.equal(res.mode, 'card');
+  assert.ok(rendered.body.includes(original.trim()));
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].url, /sendPhoto$/);
+  const multipart = calls[0].body.toString('utf8');
+  assert.match(multipart, /filename="card\.png"/);
+  assert.match(multipart, /A & B\nhttps:\/\/x\.com\/a\/1/);
+  assert.doesNotMatch(multipart, /长正文/);
+  assert.match(multipart, /name="disable_notification"\r\n\r\ntrue/);
+});
+
+test('generated card upload failures are reported without claiming success', async () => {
+  const logs = [];
+  const bot = new TelegramBot({
+    getConfig: () => ({ forward: { telegramToken: 'TOK', telegramChat: '42' } }),
+    renderCard: async () => ({ buffer: Uint8Array.from([137, 80]), type: 'image/png' }),
+    http: async () => ({ ok: true, status: 200, json: { ok: false, description: 'rejected' } }),
+    log: (msg) => logs.push(msg),
+  });
+  const res = await bot.sendAlert({ text: '内容' });
+  assert.equal(res.ok, false);
+  assert.match(res.error, /rejected/);
+  assert.equal(bot.stats.sent, 0);
+  assert.ok(logs.some((msg) => msg.includes('rejected')));
+});
+
+test('generated card delivery retries and saves a migrated group id', async () => {
+  const chats = [];
+  let saved;
+  const bot = new TelegramBot({
+    getConfig: () => ({ forward: { telegramToken: 'TOK', telegramChat: '-987654321' } }),
+    renderCard: async () => ({ buffer: Uint8Array.from([137, 80]), type: 'image/png' }),
+    http: async (_url, opts) => {
+      const body = opts.body.toString();
+      const chat = body.match(/name="chat_id"\r\n\r\n([^\r]+)/)[1];
+      chats.push(chat);
+      return chat === '-987654321'
+        ? { ok: false, status: 400, json: { ok: false, description: 'group chat was upgraded to a supergroup chat' } }
+        : { ok: true, status: 200, json: { ok: true } };
+    },
+    hooks: { setChatId: async (chat) => { saved = chat; } },
+    log: () => {},
+  });
+  assert.equal((await bot.sendAlert({ text: '内容' })).ok, true);
+  assert.deepEqual(chats, ['-987654321', '-100987654321']);
+  assert.equal(saved, '-100987654321');
+});
+
+test('card renderer wraps and visibly marks content that exceeds the image limit', () => {
+  const { drawCard, cardFields } = require('../src/core/telegramCard');
+  const drawn = [];
+  const ctx = { measureText: (s) => ({ width: [...s].length * 20 }), fillRect() {}, fillText: (s) => drawn.push(s) };
+  const canvas = { getContext: () => ctx, toDataURL: () => 'data:image/png;base64,AA==' };
+  const previous = global.document;
+  global.document = { createElement: () => canvas };
+  try {
+    const data = cardFields({ kind: 'live_end', source: 'bilibiliLive', name: 'A', text: '字'.repeat(5000), extra: { startTs: Date.now() - 7200000, endTs: Date.now(), durationMin: 120 } });
+    assert.match(data.heading, /本场时长/);
+    drawCard(data);
+    assert.ok(drawn.includes('… 内容过长，请查看原文'));
+    assert.ok(canvas.height < 5000);
+  } finally {
+    if (previous === undefined) delete global.document;
+    else global.document = previous;
+  }
+});
+
+test('web card uploads use FormData and reject a Telegram ok:false response', async () => {
+  const previous = global.document;
+  global.document = {};
+  let form;
+  try {
+    const bot = new TelegramBot({
+      getConfig: () => ({ forward: { telegramToken: 'TOK', telegramChat: '42' } }),
+      renderCard: async () => ({ buffer: Uint8Array.from([137, 80]), type: 'image/png' }),
+      http: async (_url, opts) => { form = opts.body; return { ok: true, status: 200, json: { ok: false, description: 'rejected' } }; },
+      log: () => {},
+    });
+    const result = await bot.sendAlert({ name: 'A', text: '正文', url: 'https://x.com/a/1' });
+    assert.equal(result.ok, false);
+    assert.match(result.error, /rejected/);
+    assert.equal(form.get('caption'), 'A\nhttps://x.com/a/1');
+    assert.equal(form.get('photo').name, 'card.png');
+  } finally {
+    if (previous === undefined) delete global.document;
+    else global.document = previous;
+  }
+});
