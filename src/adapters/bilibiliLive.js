@@ -1,7 +1,7 @@
 'use strict';
 /**
  * Bilibili live room monitor (https://live.bilibili.com/25760587).
- * Uses the public room API, which is reachable without login:
+ * Supports the desktop browser's hydrated room page and the public room API:
  *   /room/v1/Room/get_info  -> live_status 0=offline 1=live 2=round
  *   /room/v1/Room/getStatus is retired; /xlive/web-room/v1/index/getInfoByRoom
  *   is risk-controlled (-352), so get_info is the reliable poll target.
@@ -9,9 +9,47 @@
  */
 const { makeItem } = require('../core/item');
 const { biliData } = require('../core/util');
-const { cnTime } = require('../core/timefmt');
+const { cnTime, normTs } = require('../core/timefmt');
 
 const SOURCE = 'bilibiliLive';
+
+const ROOM_SCRIPT = `(() => {
+  const page = window.__NEPTUNE_IS_MY_WAIFU__;
+  return JSON.stringify({ init: page && page.roomInitRes, room: page && page.roomInfoRes });
+})()`;
+
+async function fetchBrowserRoom(ctx, roomId) {
+  if (!(ctx.browser && ctx.browser.available)) {
+    const err = new Error('Bilibili browser-only mode requires the desktop browser session');
+    err.hint = '请启用桌面版的内置浏览器会话，并登录 Bilibili。网页版、安卓和无界面模式暂不支持此策略；不会自动改用 API。';
+    throw err;
+  }
+  const res = await ctx.browser.read(`https://live.bilibili.com/${roomId}`, {
+    partition: 'persist:bilibili',
+    waitSelector: '#live-player, .room-info-ctnr',
+    script: ROOM_SCRIPT,
+  });
+  if (!res || res.error) throw new Error((res && res.error) || 'Bilibili room page read failed');
+  const init = res.init && res.init.code === 0 && res.init.data;
+  const info = res.room && res.room.code === 0 && res.room.data && res.room.data.room_info;
+  if (!init || !info) throw new Error('Bilibili room page metadata unavailable; live state was not changed');
+  if (![init.room_id, init.short_id, info.room_id, info.short_id].some((id) => Number(id) === roomId)) {
+    throw new Error('Bilibili room page ID mismatch; live state was not changed');
+  }
+  const status = Number(init.live_status);
+  if (![0, 1, 2, '0', '1', '2'].includes(init.live_status)) {
+    throw new Error('Bilibili room page live status unavailable; live state was not changed');
+  }
+  const start = info.live_start_time || init.live_time || '';
+  const epoch = normTs(start);
+  return {
+    ...info,
+    live_status: status,
+    // The state machine consumes Beijing wall time, not an unzoned epoch string.
+    live_time: epoch ? new Date(epoch + 480 * 60000).toISOString().slice(0, 19).replace('T', ' ') : start,
+    user_cover: info.cover || info.user_cover || '',
+  };
+}
 
 async function fetchRoom(http, roomId, cookies) {
   const res = await http(`https://api.live.bilibili.com/room/v1/Room/get_info?room_id=${roomId}`, {
@@ -30,6 +68,7 @@ async function fetchRoom(http, roomId, cookies) {
 }
 
 module.exports = {
+  _internal: { ROOM_SCRIPT, fetchBrowserRoom },
   source: SOURCE,
   label: 'Bilibili 直播',
   kind: 'live',
@@ -43,7 +82,21 @@ module.exports = {
     const room = Number(account.roomId || account.key);
     if (!room) throw new Error('missing roomId');
 
-    const info = await fetchRoom(http, room, ctx.bilibiliCookies || ctx.cfg.cookies);
+    let strategy = ctx.cfg.strategy || 'api';
+    let info;
+    if (strategy === 'browser') {
+      info = await fetchBrowserRoom(ctx, room);
+    } else {
+      try {
+        info = await fetchRoom(http, room, ctx.bilibiliCookies || ctx.cfg.cookies);
+        strategy = 'api';
+      } catch (e) {
+        if (strategy !== 'auto' || !(ctx.browser && ctx.browser.available)) throw e;
+        log && log(`${SOURCE} API failed; trying browser session: ${e.message}`);
+        info = await fetchBrowserRoom(ctx, room);
+        strategy = 'browser';
+      }
+    }
     const cover = info.user_cover || info.keyframe || '';
     const prevPollAt = state.lastPollAt || 0;
     state.lastPollAt = Date.now();
@@ -165,6 +218,7 @@ module.exports = {
     return {
       items,
       ok: true,
+      strategy,
       live,
       detail: live ? `LIVE · ${String(info.title || '').slice(0, 40)}` : `待播 · ${String(info.title || '').slice(0, 40)}`,
     };

@@ -46,10 +46,10 @@ class WebStore {
     }
   }
 
-  writeNow(key, value) {
-    this.rm(key);
+  writeNow(key, value, strict = false) {
     try {
       const json = JSON.stringify(value);
+      this.rm(key);
       if (json.length <= this.CHUNK) {
         this.ls.setItem(this.k + key, json);
         return;
@@ -60,6 +60,7 @@ class WebStore {
       this.ls.setItem(this.k + key + ':n', String(parts));
     } catch (e) {
       console.warn('webStore write failed', key, e.message); // quota etc
+      if (strict) throw e;
     }
   }
 
@@ -111,6 +112,27 @@ class WebStore {
   }
   saveItems(o) {
     this.write('items', o);
+  }
+  replaceItems(items) {
+    this.replace('items', items);
+  }
+  replaceState(state) {
+    this.replace('state', state);
+  }
+  replace(key, value) {
+    const previous = key === 'items' ? this.loadItems() : this.loadState();
+    const label = key === 'items' ? 'Items' : 'State';
+    try {
+      this.writeNow(key, value, true);
+    } catch (e) {
+      try {
+        this.writeNow(key, previous, true);
+      } catch (restoreError) {
+        throw new Error(`${label} write failed: ${e.message}; restore failed: ${restoreError.message}`);
+      }
+      throw e;
+    }
+    delete this.pending[key];
   }
   touch(kind, payload) {
     if (kind === 'settings') return this.saveSettings(payload);

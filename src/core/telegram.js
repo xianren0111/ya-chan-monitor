@@ -66,6 +66,7 @@ function eventLabel(f) {
   if (k === 'live_start') return '直播开播';
   if (k === 'live_end') return '已下播';
   if (k === 'live_update') return '直播信息更新';
+  if (k === 'live_upcoming') return '直播预告';
   if (k === 'video') return '新视频';
   if (f.source === 'twitter') return '新推文';
   if (f.source === 'bilibiliDynamic') return '新动态';
@@ -143,7 +144,10 @@ function alertCaption(f = {}) {
   const start = Number(f.startTs) || 0;
   const endTs = Number(f.endTs) || 0;
   const times = [];
-  if (ff.kind === 'live_end') {
+  if (ff.kind === 'live_upcoming') {
+    const scheduled = Number(f.scheduledStartTs || f.extra?.scheduledStartTs) || 0;
+    times.push(scheduled ? `📅 预定开播 ${hm(scheduled)}` : '📅 开播时间待定');
+  } else if (ff.kind === 'live_end') {
     if (f.endUnknown) times.push(start ? `🕒 开播 ${hm(start)} · 结束时间未监测到（程序当时未运行）` : '🕒 结束时间未监测到');
     else if (f.endApprox) times.push(`🕒 开播 ${hm(start)} · 最后确认直播中 ${hm(endTs)}（实际结束未监测到）`);
     else if (endTs) times.push(`🕒 ${start ? `开播 ${hm(start)}` : ''}${start ? ' - ' : ''}结束 ${hm(endTs)}`);

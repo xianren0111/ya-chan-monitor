@@ -1,830 +1,883 @@
 # やーちゃん Watch
 
-Desktop monitor (Electron) for a VTuber **watch-list** — unified timeline, system
-tray, desktop notifications and sound alerts for new posts and live-stream starts.
+基于 Electron 的 VTuber **监控名单**应用：将动态和直播汇总到统一信息流，
+通过系统托盘、桌面通知和提示音提醒新动态与开播事件。
 
-Documentation: **[`docs/APPLICATION.md`](docs/APPLICATION.md)** — architecture, adapter
-contract, data model and integrity, full configuration reference, notification/Telegram
-delivery pipeline, time handling, QQ capture, IPC map, build & release, verification scripts,
-troubleshooting index, known limitations.
-Android packaging: [`docs/android.md`](docs/android.md).
+文档：
 
-Ships with two talents configured (add/remove them in 设置 → 监控名单):
+- **[应用说明](docs/APPLICATION.md)**：架构、适配器约定、数据模型与完整性、
+  配置参考、通知与 Telegram 发送流程、时间处理、QQ 抓取、IPC 接口、
+  构建发布、验证脚本、故障排查及已知限制。
+- **[Android 打包说明](docs/android.md)**：WebView 与 APK 的构建配置。
+
+默认配置两位监控人员，可在「设置 → 监控名单」中新增或移除：
 
 | 人员 | B站动态 | B站直播 | X | YouTube | QQ 频道 |
 | --- | --- | --- | --- | --- | --- |
-| **やーちゃん / Ya-chan** | `1377545740` | `25760587` | `@yahchan88`, `@yaaahchan888` | `@Ya-chan` | bridge |
-| **卡诺娅Kanoa** | `688053738` | `22529843` | — | — | bridge |
+| **やーちゃん / Ya-chan** | `1377545740` | `25760587` | `@yahchan88`, `@yaaahchan888` | `@Ya-chan` | 本地推送桥 |
+| **卡诺娅Kanoa** | `688053738` | `22529843` | — | — | 本地推送桥 |
 
 第六个来源：**MissEvan / 猫耳FM**（`https://www.missevan.com/<主页id>/`，例：Ya酱 `37680929`）。
 
-Each row derives its own monitor accounts, labels, unread counters and QQ routing,
-so adding a third person is one form row — the per-source boxes remain available as
-overrides (`!id` retires a derived row, `id |显示名` renames it).
+每位人员会自动生成对应的监控账号、标签、未读计数和 QQ 消息归属规则。
+新增人员只需填写一行；各来源的独立配置仍可覆盖自动生成结果：
+`!id` 停用对应账号，`id |显示名` 修改显示名称。
 
 | 来源 | 内容 | 抓取方式 |
 | --- | --- | --- |
-| X / Twitter | every handle in the watch-list | API v2 · 账号 Cookie(GraphQL) · syndication · RSSHub/Nitter · **内置浏览器会话** |
+| X / Twitter | 监控名单中的每个账号 | API v2 · 账号 Cookie（GraphQL）· syndication · RSSHub/Nitter · **内置浏览器会话** |
 | MissEvan / 猫耳FM | `37680929` 主页对匿名请求返回空列表（合法响应），界面明确提示需登录；`user_id=9` 实测抓到剧集「百炼成神」并解析 `newest: "04"` |
-| 排序与窗口 | 各标签页实测 `sorted_desc=true`；YouTube 一次轮询「丢弃 7 条早于 7 天窗口」，只剩 11-26…11-21 倒序 |
-| Bilibili 动态 | every `biliUid` in the watch-list | 签名 Web API (WBI + buvid3) · **内置浏览器会话**兜底 |
-| MissEvan | 三个 feed 的 `page` 游标翻页；缺日期时标记时间未知 |
-| Bilibili 直播 | every `biliRoom` in the watch-list | 公开房间 API 轮询（开播/下播状态机） |
-| YouTube | every `youtubeHandle` in the watch-list | 频道 RSS（新视频/开播）+ 三重直播探测 |
+| 排序与窗口 | 各标签页实测 `sorted_desc=true`；YouTube 一次轮询丢弃 7 条早于 7 天窗口的内容，只剩 11-26…11-21 倒序 |
+| Bilibili 动态 | 监控名单中的每个 `biliUid` | 签名 Web API（WBI + buvid3）· **内置浏览器会话**兜底 |
+| MissEvan | 三个信息流按 `page` 游标翻页；缺日期时标记时间未知 |
+| Bilibili 直播 | 监控名单中的每个 `biliRoom` | 公开房间 API · **内置浏览器网页读取**（开播/下播状态机） |
+| YouTube | 监控名单中的每个 `youtubeHandle` | 频道 RSS（新视频/开播）+ 三重直播探测 |
 | QQ 消息 / 频道 | 你所在的群与频道 | 剪贴板捕获 / 本机辅助脚本 / 官方网关 / REST |
 | MissEvan 猫耳FM | 主页 `user_id` | `/person/getusersound`、`/dramaapi/getuserdramas`、`/person/getuseralbum`（公开接口）+ 内置浏览器会话 |
 
-Everything runs locally: cookies, tokens and the item history stay in your user
-profile folder. Nothing is uploaded anywhere.
+监控在本地运行，Cookie、令牌和历史内容保存在用户资料目录中。
 
 ---
 
 ## 0. 现成程序（不用 npm）
 
-Build deliverables are staged in `dist/release/`, with `SHA256SUMS.txt`:
+构建产物汇总到 `dist/release/`，校验值保存在 `SHA256SUMS.txt`：
 
-| File | Platform |
+| 文件 | 平台 |
 | --- | --- |
-| `yachan-watch-<version>-portable.exe` | Windows x64, double-click to run |
-| `yachan-watch-<version>-win-x64.zip` | Windows x64, extract and run the EXE |
-| `yachan-watch-<version>.apk` | Android 5.1+, signed release (optional) |
+| `yachan-watch-<version>-portable.exe` | Windows x64，双击运行，无需安装 |
+| `yachan-watch-<version>-win-x64.zip` | Windows x64，解压后运行 EXE |
+| `yachan-watch-<version>.apk` | Android 5.1+，已签名发布版（可选） |
 
-Only selected targets are built. Android compilation is deferred for now.
-Windows binaries are unsigned and may trigger Windows SmartScreen.
+只构建所选平台。目前暂不编译 Android APK。
+Windows 程序未进行代码签名，可能触发 Windows SmartScreen 提示。
 
-## 1. Run it
+## 1. 启动应用
 
 ```bash
 cd ya-chan-monitor
-npm install          # pulls electron + electron-builder (dev deps only)
-npm start            # desktop app (window + tray + notifications)
+npm install          # 安装依赖，包括开发依赖 Electron 和 electron-builder
+npm start            # 启动桌面应用：窗口、托盘和通知
 ```
 
-On Windows you can instead double-click `start.bat` (installs dependencies on first run, then launches the app). It also accepts a mode: `start.bat headless` or `start.bat probe`.
-The launcher switches the console to UTF-8 so Chinese and Japanese logs remain readable.
-If running `npm start` directly from Command Prompt, run `chcp 65001` first.
-Application-generated logs use English. Quit the app from its tray menu before restarting
-to load source changes; closing the window may leave the old process running.
-For Chromium/DirectX compiler (DXC) errors, try `npm start -- --disable-gpu` after quitting
-the app. This disables GPU acceleration for that run only.
+Windows 用户也可以双击 `start.bat`：首次运行会安装依赖，然后启动应用。
+启动脚本还支持 `start.bat headless` 和 `start.bat probe` 两种模式。
+脚本会将控制台切换为 UTF-8，确保中文、日文内容能够正常显示。
+如果直接在命令提示符中执行 `npm start`，请先运行 `chcp 65001`。
 
-Other entry points:
+**程序生成的日志仍使用英文。** 修改源码后，请先从托盘菜单完全退出应用再启动；
+只关闭窗口可能留下旧进程。遇到 Chromium/DirectX 编译器（DXC）错误时，
+完全退出后可尝试 `npm start -- --disable-gpu`，仅对本次运行关闭 GPU 加速。
+
+其他入口：
 
 ```bash
-npm run probe        # CLI health check of all five monitors, no GUI
-npm run headless     # engine only, notifications printed to the terminal
-npm test             # Automated tests; some integration tests require network access
-npm run qq:test      # push a sample message through the QQ bridge
-npm run phone:demo   # rehearse the whole phone path locally (no credentials, no internet)
-npm run webdev       # desktop UI on :3000 with mock data (preview only)
-npm run web:build    # bundle the Node-free engine for the WebView/Android build
-npm run web:check    # run that bundle in sandboxed Chromium (no require/process/Buffer)
-npm run web:serve    # http://localhost:3000/?offline=1 -> the same UI, engine only
+npm run probe        # 命令行监控健康检查，不打开图形界面
+npm run headless     # 仅运行引擎，将通知输出到终端
+npm test             # 自动化测试；部分集成测试需要网络
+npm run qq:test      # 向 QQ 本地推送桥发送示例消息
+npm run phone:demo   # 本地演练手机接收流程，无需凭据或外网
+npm run webdev       # 在 :3000 使用模拟数据预览桌面界面
+npm run web:build    # 打包不依赖 Node 的 WebView/Android 引擎
+npm run web:check    # 在无 require/process/Buffer 的 Chromium 沙箱中验证
+npm run web:serve    # http://localhost:3000/?offline=1，仅运行引擎和共享界面
 ```
 
-### Windows builder
+### Windows 构建脚本
 
-Install Node.js 20+ and run `npm ci` once. Then double-click `build.bat`,
-or use PowerShell:
+安装 Node.js 20+，在项目目录运行一次 `npm ci`，然后双击 `build.bat`，
+或使用 PowerShell：
 
 ```powershell
-.\build.bat --check             # Windows prerequisite check only
-.\build.bat                     # Fresh web assets, portable EXE + ZIP, verified staging
-.\build.bat android --check     # Android setup check; does not build an APK
-.\build.bat android             # Signed release APK (requires local signing setup)
-.\build.bat android --debug     # Debug APK
-.\build.bat all                 # Explicitly build both
-npm run stage -- win --check    # Verify staged Windows checksums
+.\build.bat --check             # 仅检查 Windows 构建前置条件
+.\build.bat                     # 重新生成网页资源，构建便携 EXE 和 ZIP，并验证产物
+.\build.bat android --check     # 仅检查 Android 配置，不构建 APK
+.\build.bat android             # 已签名发布版 APK，需要本地签名配置
+.\build.bat android --debug     # 调试版 APK
+.\build.bat all                 # 明确选择同时构建两个平台
+npm run stage -- win --check    # 验证已汇总的 Windows 产物校验值
 ```
 
-`npm run dist`, `npm run dist:win`, and `npm run release:win` use the same Windows
-builder. Android uses `gradlew.bat` on Windows, not Bash; see
-[`docs/android.md`](docs/android.md). Outputs stay inside the project; no old
-outputs, dependencies, or runtime data are deleted. Build tools may download
-public Gradle/packaging components on the first build. Caches default to `.cache/`;
-`ELECTRON_BUILDER_CACHE` and `GRADLE_USER_HOME` can override their locations.
+`npm run dist`、`npm run dist:win` 和 `npm run release:win` 使用同一套 Windows
+构建流程。Android 在 Windows 上使用 `gradlew.bat`，不依赖 Bash，详见
+[Android 打包说明](docs/android.md)。
 
-Only Windows and Android packaging targets are supported.
-On Linux without a sandbox helper the app already passes `--no-sandbox`; on
-macOS/Windows nothing special is needed.
+产物保存在项目内，不删除旧产物、依赖或运行数据。首次构建时可能下载公开的
+Gradle 或打包工具组件。缓存默认位于 `.cache/`，可通过
+`ELECTRON_BUILDER_CACHE` 和 `GRADLE_USER_HOME` 指定其他位置。
 
-## 2. First launch
+目前仅支持 Windows 和 Android 打包。在缺少沙箱辅助程序的 Linux 环境中，
+应用会传入 `--no-sandbox`；macOS 和 Windows 不需要此处理。
 
-The app starts polling immediately, but **the first pass is silent**: existing
-posts are stored as history instead of firing dozens of notifications. From then
-on every genuinely new item pops a notification.
+## 2. 首次启动
 
-Open **诊断 (Diagnostics)** to see per-source health, the strategy used, and any
-hint. Expect this on a fresh machine:
+应用启动后立即轮询，但**首次抓取保持静默**：已有内容只写入历史，不会一次弹出
+大量通知。之后每条真正的新内容才会触发提醒。
 
-* `Bilibili 直播` and `YouTube` → **正常** out of the box (public APIs, verified).
-* `X (Twitter)` → usually `429` anonymously; and `Bilibili 动态` → often `412`
-  from cloud/VPN/proxy IPs. Fix both in 30 seconds (next section).
+打开**诊断**页面，可查看各来源的健康状态、实际使用的抓取策略和处理建议。
+新环境中的常见情况：
 
-### Unlocking X and Bilibili 动态
+- `Bilibili 直播` 和 `YouTube` 使用公开接口，通常可直接显示**正常**。
+- `X / Twitter` 匿名访问经常返回 `429`；`Bilibili 动态` 在云服务器、VPN 或代理
+  IP 上经常返回 `412`。可按下一节配置登录。
 
-Two options, pick either:
+### 配置 X 和 B站动态登录
 
-1. **Built-in browser session (recommended, no keys).**
-   设置 → X / Twitter → 「打开内置浏览器登录 X」, log in once in that window.
-   The session lives in a private partition (`persist:x`) inside the app and the
-   monitor reads the real timeline from it. Same button exists for Bilibili
-   (`persist:bilibili`). This survives restarts.
-2. **Credentials.** X API v2 bearer token (**most reliable**), or the
-   `auth_token` + `ct0` cookies for the GraphQL path, or a self-hosted
-   RSSHub/Nitter base URL (`{user}` placeholder supported).
-   Bilibili also accepts a pasted cookie string (`SESSDATA` makes the full
-   dynamic list visible).
+任选一种方式：
 
-Cookies/tokens are write-only in the UI: they are stored in
-`<userData>/yachan-watch/settings.json` and sent to the renderer only as
-`__SET__:xxxx` markers.
+1. **内置浏览器会话（推荐，无需申请密钥）。**
+   在「设置 → X / Twitter」点击「打开内置浏览器登录 X」，在窗口中登录一次。
+   会话保存在应用的独立分区 `persist:x`，监控直接读取真实时间线。
+   B站有相同入口，使用 `persist:bilibili`；重启后会话仍保留。
+2. **手动配置凭据。**
+   X 可使用 API v2 Bearer 令牌，或供 GraphQL 使用的 `auth_token` + `ct0` Cookie，
+   也可配置自建 RSSHub/Nitter 地址，支持 `{user}` 占位符。
+   B站支持粘贴完整 Cookie，包含 `SESSDATA` 时可读取更完整的动态列表。
 
-## 2b. Adding (or removing) people at any time
+界面不会回显完整 Cookie 或令牌：凭据存入
+`<userData>/yachan-watch/settings.json`，返回渲染界面时只显示
+`__SET__:xxxx` 标记。
 
-设置 → **① 监控名单** has a paste box: drop in **any** link or bare id and the app
-works out what it is, then derives every monitor for that person automatically.
+## 2b. 随时新增或移除监控人员
+
+「设置 → **① 监控名单**」提供粘贴框，可输入链接或纯 ID。
+应用会识别来源，并自动生成该人员的监控配置。
 
 ```text
 https://space.bilibili.com/688053738/dynamic     → B站动态
-https://live.bilibili.com/22529843              → B站直播间（顺便解析出主播 UID 与名字）
-https://x.com/some_vtuber                       → X 账号（可一行多个 / 逗号分隔）
+https://live.bilibili.com/22529843              → B站直播间，同时解析主播 UID 和名称
+https://x.com/some_vtuber                       → X 账号，可一行多个或逗号分隔
 https://www.youtube.com/@SomeChannel            → YouTube
-https://qun.qq.com/channels.html#/channel/123   → QQ 频道 id
-688053738 22529843                              → 纯数字：逐个回答 API 后自动判断是 UID 还是房间号
-新人酱 https://live.bilibili.com/9999           → 混着写也行（第一行非链接文字作为显示名）
+https://qun.qq.com/channels.html#/channel/123   → QQ 频道 ID
+688053738 22529843                              → 纯数字，查询接口后判断是 UID 还是房间号
+新人酱 https://live.bilibili.com/9999           → 可混合输入，首行非链接文字作为显示名
 ```
 
-Behaviour that matters in practice:
+使用时需要注意：
 
-* **no duplicates** — pasting the same person again merges into the existing row
-  (matched by UID / room / handle, case-insensitive), and a settings file that
-  already contains a duplicate heals itself on load
-* **auto-naming** — 名称留空时取 B站返回的主播名（已对 `绝区零`、`卡诺娅Kanoa` 等实测）
-* **验证身份** per row queries the room + anchor endpoints, so a typo'd room/UID is
-  caught immediately (`✔ … 房间归属一致` / `⚠ 房间 uid 与此不符`)
-* **停用不移除** — uncheck a row to keep its history but stop polling; the per-source
-  boxes still accept `!id` overrides for one-off exclusions
-* **remove / 新增一行 / 复制名单 JSON / 从导出文件导入** — 换机器或换手机端时直接搬名单
+- **避免重复**：再次粘贴相同人员，会按 UID、房间号或账号合并到已有行，
+  账号匹配不区分大小写；加载配置时也会合并已有重复项。
+- **自动命名**：名称留空时使用 B站接口返回的主播名，
+  已对「绝区零」「卡诺娅Kanoa」等名称验证。
+- **验证身份**：每行查询房间及主播接口，及时发现错误的房间号或 UID，
+  显示「✔ 房间归属一致」或「⚠ 房间 UID 与此不符」。
+- **停用不移除**：取消勾选后保留历史，但停止轮询；各来源仍支持 `!id` 单独排除账号。
+- **名单搬迁**：支持移除、新增一行、复制名单 JSON，以及从导出文件导入。
 
-Adding a person immediately creates their accounts in all five monitors (with
-per-account status rows), so nothing has to be configured twice.
+新增人员后，各来源会立即生成对应账号及状态行，无需重复配置。
 
-## 3. QQ 频道 — 三种「不带第三方桥」的直连方式
+## 3. QQ 频道：不依赖第三方桥的接入方式
 
-QQ 没有匿名读取接口，但我核对了官方端点，**不必用 OneBot/NapCat 之类的桥**也能直连。
-设置 → ⑦ QQ 频道 → 接入方式 有四选一：
+QQ 没有匿名读取接口，但可通过官方会话或机器人接口接入，不必依赖 OneBot/NapCat。
+QQ 设置提供以下方式：
 
 | 方式 | 能看到什么 | 前置条件 | 备注 |
 | --- | --- | --- | --- |
-| **`session` 网页会话**（主播频道适用） | **你作为成员能看到的所有频道**，包括やーちゃん / 卡诺娅的官方频道 | 扫码登录一次（会话存在 `persist:qq`，重启仍有效） | `pd.qq.com` 就是腾讯官方「频道」网页版（实测标题「腾讯频道｜让热爱找到组织」）。抓 DOM 而非逆向私有协议；页面结构改了会在 诊断 里回吐 DOM 样本，便于补选择器 |
-| **`gateway` 官方机器人网关**（直连、推送、最稳） | **只有你的机器人被拉进去的频道** | QQ 开放平台建应用 → AppID/AppSecret → 开通消息意图 → 把机器人加进目标频道 | WebSocket 直连 `api.sgroup.qq.com`：`getAppAccessToken → /gateway/bot → op2 IDENTIFY → op1 心跳 → op0 事件`，断线自动 `op6 RESUME`。**已用真实 WebSocket 服务器验证整条握手** |
-| **`bridge` 本地推送桥** | 你的脚本 / Tasker / HA 投过来的任何消息 | 零凭据 | `POST http://127.0.0.1:8789/qq`，支持 `{"account":"kanoa"}` 或 `X-Account` 路由到对应人员 |
-| `bot` REST 轮询 | 同 gateway 的范围 | 需应用已开通消息接口 | `/channels/{id}/messages` 存在（实测返回 11244 鉴权阶段，而非未知路由），但开放平台通常只给推送，优先用 gateway |
+| **`session` 网页会话** | 以成员身份可访问的频道，包括やーちゃん和卡诺娅的官方频道 | 扫码登录，会话保存在 `persist:qq` | 使用腾讯官方频道网页 `pd.qq.com`，读取页面 DOM，不逆向私有协议；页面结构变化时诊断会提供 DOM 样本 |
+| **`gateway` 官方机器人网关** | 机器人已加入的频道 | QQ 开放平台创建应用，配置 AppID/AppSecret、消息意图，并将机器人加入目标频道 | WebSocket 直连 `api.sgroup.qq.com`：`getAppAccessToken → /gateway/bot → op2 IDENTIFY → op1 心跳 → op0 事件`，断线使用 `op6 RESUME` |
+| **`bridge` 本地推送桥** | 脚本、Tasker 或 HA 主动推送的消息 | 无需 QQ 接口凭据 | `POST http://127.0.0.1:8789/qq`，支持 `{"account":"kanoa"}` 或 `X-Account` 指定归属 |
+| `bot` REST 轮询 | 与网关模式相同的范围 | 应用已开通消息接口 | `/channels/{id}/messages` 接口存在；开放平台通常以推送为主，优先使用网关 |
 
-**为什么别人的频道不能用官方 bot API？** 机器人只能读它所在的频道；你无法把 bot 加进主播的频道。
-所以对「关注别人的频道」这个场景，**`session` 是唯一真正的直连方式**，而 `bridge` 是你自己转发时的零风险选择。
+**为什么官方机器人不能直接读取别人的频道？**
+机器人只能读取自己已加入的频道；如果不能将机器人加入主播频道，机器人接口就无法访问。
+关注他人频道时，可使用网页会话，或将本机已捕获的消息发送到本地推送桥。
 
-实测过的细节：
-- `Authorization` 方案是 **`QQBot <token>`**：错的 scheme 会被区分开（`Bot`→11242 Token错误，`Bearer`→11241 格式错误，`QQBot`→11244 AccessToken无效=进入鉴权阶段）——我最初的 REST 代码用了 `Bot`，已修正并加了回归测试
-- 凭据错误会原样透出（实测假 AppID 得到 `机器人不存在` code 10004），不用猜
-- Electron 主进程是 Node 20，**没有全局 `WebSocket`** → gateway 懒加载 `ws`（已加入 dependencies）；Node ≥22 / headless 直接用平台 WebSocket
-- intents 位掩码可填（默认 4608 = 公域频道消息 + 频道消息），并有 沙箱(sandbox.api.sgroup.qq.com) 开关
-- 事件 `GUILD_MSG_CREATE / AT_MESSAGE_CREATE / C2C / GROUP` 会被清洗（剥掉 `<at>`、`<face>`、`<img>` 等内联标记）、「开播」类文本自动识别为 `live_start`，并按 channelId 路由到对应人员
+已核对的接口细节：
+
+- 鉴权格式为 **`QQBot <token>`**。错误格式会得到不同错误码：
+  `Bot` → `11242`，`Bearer` → `11241`，`QQBot` 无效令牌 → `11244`。
+  早期 REST 代码使用了错误的 `Bot` 格式，已修正并加入回归测试。
+- 凭据错误会直接显示，例如无效 AppID 返回「机器人不存在」，错误码 `10004`。
+- Electron 主进程使用 Node 20，没有全局 `WebSocket`，因此网关按需加载依赖 `ws`；
+  Node ≥22 的命令行运行环境可使用平台自带的 WebSocket。
+- 消息意图位掩码可配置，默认 `4608`，对应公域频道消息和频道消息；
+  可启用沙箱地址 `sandbox.api.sgroup.qq.com`。
+- `GUILD_MSG_CREATE / AT_MESSAGE_CREATE / C2C / GROUP` 事件会清理
+  `<at>`、`<face>`、`<img>` 等内联标记；开播类文本可识别为 `live_start`，
+  并按 `channelId` 分配到对应人员。
 
 ```bash
-npm run qq:test     # 走 bridge
-npm run phone:demo  # 桥 + 转发 + 只读页面的一次性演练
+npm run qq:test     # 验证本地推送桥
+npm run phone:demo  # 演练桥接、转发和只读手机页面
 ```
 
-## 3c. QQ 消息（群/好友）本机抓取 —— 不用 QQ API
+## 3c. QQ 群聊和私聊：本机抓取，无需 QQ API
 
-上面那套是给「频道」用的；如果你的目标是 QQ **群消息**（你已在本机登录 QQ），有三条不走 QQ 接口的路：
+如果目标是本机已登录 QQ 中的群消息或私聊，可使用以下方式：
 
-| 方式 | 怎么做 | 覆盖 |
+| 方式 | 操作 | 范围 |
 | --- | --- | --- |
-| **剪贴板捕获**（推荐，跨平台，已单元测试） | QQ 里选中消息 → Ctrl+C → 应用轮询剪贴板（默认 1.2s），命中关键词就入库并弹提醒 | 群聊、私聊、任意文本；完全本机，不注入、不联网 |
-| **`qq-watch-toast.ps1`**（Windows） | 复制并解析系统通知库 `wpndatabase.db`（用 Windows 自带的 winsqlite3.dll），把 QQ 弹过的通知 POST 到本机桥接口 | 只需 QQ 开了通知 + 显示通知内容；不用装任何东西 |
-| **`qq-watch-uia.ps1`**（Windows） | 用 UI Automation 读 QQ 窗口里可见的消息文本（Narrator 用的同一套无障碍接口） | 窗口开着即可抓；不 hook、不改内存 |
+| **剪贴板捕获** | 在 QQ 中选中消息并按 Ctrl+C；应用按配置轮询剪贴板，默认 1.2 秒，命中规则后入库并提醒 | 群聊、私聊和任意文本；本机处理，不注入 QQ |
+| **`qq-watch-toast.ps1`** | 复制并解析 Windows 通知库 `wpndatabase.db`，使用系统自带的 `winsqlite3.dll`，将 QQ 通知推送到本地桥 | 需开启 QQ 通知并显示通知内容，无需额外安装组件 |
+| **`qq-watch-uia.ps1`** | 使用界面自动化（UI Automation）读取 QQ 窗口中的可访问文本，与讲述人使用同一套无障碍接口 | 只读取可见窗口，不挂钩、不修改内存 |
 
-两个 `.ps1` 会随应用**解压到** `%APPDATA%\yachan-watch\helpers\`（因为 pack 在 asar 里 PowerShell 读不出来 —— 这是我实测发现的），设置界面里直接给出可复制的运行命令；**先加 `-DryRun`** 看它到底读到什么。
-匹配不到群名但形如「群名⏎内容」的剪贴板行不会丢：会进 **待归属** 列表，点一下就把该群名记到某个人员名下，之后同群的复制自动归属。
+辅助脚本会从应用的 ASAR 包解压到 `%APPDATA%\yachan-watch\helpers\`，
+设置界面提供可复制的命令。**先添加 `-DryRun`**，确认实际捕获到的内容。
 
-> 诚实说明：`.ps1` 是在 Linux 沙箱里写的，**无法在这里对真实 Windows/QQ 跑过**；逻辑与端点是照 Windows 公开接口写的，但请先用 `-DryRun` 验证，把输出发回来我再对齐你机器上的实际字段名/控件名。
+剪贴板中形如「群名⏎内容」但尚未匹配归属的文本会进入**待归属**列表。
+选择对应人员后会记住群名，之后复制同群消息时自动归属。
 
-### Windows QQ bridge launcher (no bot registration)
+### Windows QQ 桥接启动脚本，无需注册机器人
 
-Requirements: Windows, PowerShell 5.1+, your normal QQ account logged in, and membership
-of the chat/channel you want to monitor. **No QQ Open Platform application, AppID,
-AppSecret, bot account, OneBot or NapCat registration is required.**
+前置条件：Windows、PowerShell 5.1+、正常登录的 QQ 账号，
+并且已加入要监控的群聊或频道。
+**不需要 QQ 开放平台应用、AppID、AppSecret、机器人账号、OneBot 或 NapCat。**
 
-1. Start the desktop app with `start.bat`. In Settings > QQ, enable QQ, select
-   **Local push bridge (`bridge`)**, and save. The default port is `8789`.
-2. Open the target QQ chat and keep the window visible.
-3. From the project folder, run `start-qq-bridge.bat -DryRun`. Review the text previews
-   before enabling capture. Non-ASCII characters are shown as `\uXXXX` escapes.
-   If nothing appears, try `start-qq-bridge.bat -ListTypes`.
-4. Run `start-qq-bridge.bat` to send captured text into the feed. Choose the monitored
-   person's QQ account when prompted, or pass `-Account qq-yahchan` (use your actual
-   account key). If QQ has multiple visible windows, choose the one to capture.
-   Only that window's text is assigned to the selected person.
-5. Stop with **Ctrl+C** before switching to a chat belonging to a different person.
+1. 使用 `start.bat` 启动桌面应用。在 QQ 设置中启用 QQ，
+   选择**本地推送桥（`bridge`）**并保存，默认端口为 `8789`。
+2. 打开目标 QQ 聊天，并保持窗口可见。
+3. 在项目目录运行 `start-qq-bridge.bat -DryRun`，先检查文本预览。
+   非 ASCII 字符会显示为 `\uXXXX` 转义。如果没有输出，可尝试
+   `start-qq-bridge.bat -ListTypes`。
+4. 运行 `start-qq-bridge.bat` 开始向信息流发送捕获文本。
+   按提示选择**被监控人员**的 QQ 账号，或传入
+   `-Account qq-yahchan`，替换为实际账号键。
+   如果 QQ 有多个可见窗口，还需选择要捕获的窗口。
+   只有所选窗口的文本会归属到所选人员。
+5. 切换到属于其他人员的聊天前，先按 **Ctrl+C** 停止捕获。
 
-The launcher reads the app's saved port and optional bridge token; it does not modify
-settings or print the token. Use `-CheckOnly -Account <key>` to verify the bridge without
-reading chat text. Custom profiles can pass `-SettingsPath "<path>\settings.json"` or
-use the same `YW_DIR` environment variable as the app.
+启动脚本读取应用保存的端口和可选桥接令牌，不修改设置，也不打印令牌。
+`-CheckOnly -Account <key>` 仅验证桥接服务，不读取聊天文本。
+自定义资料目录可使用 `-SettingsPath "<path>\settings.json"`，
+或与应用相同的 `YW_DIR` 环境变量。
 
-Packaged builds expose equivalent PowerShell commands in Settings > QQ and extract the
-launcher to `%APPDATA%\yachan-watch\helpers\qq-watch-bridge.ps1`.
+打包版在 QQ 设置中提供等效 PowerShell 命令，并将启动脚本解压到
+`%APPDATA%\yachan-watch\helpers\qq-watch-bridge.ps1`。
 
-**Multiple visible chats/channels:** open each target chat in its own QQ window, then run:
+### 同时监控多个可见聊天或频道
+
+将每个目标聊天分别打开为独立 QQ 窗口，然后运行：
 
 ```powershell
 .\start-qq-bridge.bat -MultiWindow -DryRun
 .\start-qq-bridge.bat -MultiWindow
 ```
 
-The launcher lists each window's title/handle and asks which monitored person it belongs
-to; enter `0` to skip a window. Routing is by window handle, not by words inside a message.
-Identical text in different windows is retained separately. Keep the windows visible and
-restart capture if they close/reopen or switch to different chats. This cannot monitor
-unopened/background channels or several hidden chat tabs in one QQ window.
+启动脚本列出每个窗口的标题和句柄，逐个询问归属人员；输入 `0` 跳过。
+归属由窗口句柄决定，不依赖消息关键词。不同窗口中的相同文本会分别保留。
+请保持窗口可见；窗口关闭、重新打开或切换聊天后，应停止并重新启动捕获。
+不能监控尚未打开的频道、后台隐藏频道，或同一窗口中的多个隐藏聊天标签。
 
-Both Windows helpers preserve the UTF-8 byte-array upload type. Older versions could
-enumerate bytes into a numeric string (`123 34 ...`), which the bridge stored as a `raw`
-message. JSON requests with invalid bodies are now rejected instead of stored.
-Stop old watchers with Ctrl+C and restart the desktop app/helpers to load this fix.
-Already archived numeric messages are not rewritten or deleted automatically.
+两个 Windows 辅助脚本均保留 UTF-8 字节数组上传类型。
+旧版可能将字节展开为 `123 34 ...` 数字字符串，被桥接服务存为 `raw` 消息；
+现在会拒绝正文无效的 JSON 请求，而不是将其入库。
+按 Ctrl+C 停止旧脚本，再重启桌面应用和辅助脚本以加载修复。
+已经归档的数字消息不会自动改写或删除。
 
-UI Automation capture is experimental: it only sees accessible text in visible QQ
-windows, may include interface labels, cannot recover unopened chats/history or images,
-and deduplicates identical text within each window during one watcher run. It is not a private QQ API reader.
-The tool-session accessibility check did not detect QQ, so real QQ capture still requires
-a successful dry run on your desktop. If QQ exposes no accessible text, use clipboard
-capture or the Windows notification helper instead.
+界面自动化捕获仍属于实验功能：只读取可见窗口中的可访问文本，
+可能包含界面标签，不能恢复未打开的聊天、完整历史或图片；
+同一窗口的一次捕获过程中会对相同文本去重。
+它不是 QQ 私有接口读取器。工具会话未检测到 QQ，
+实际抓取能力仍需在你的桌面通过试运行确认。
+如果 QQ 不提供可访问文本，请改用剪贴板捕获或 Windows 通知脚本。
 
-## 3d. B站：只要 UID，其余自动补全
+### 手动清理 QQ 消息
 
-「① 监控名单」里填 `biliUid` 点 **自动补全**，或直接在粘贴框丢任意链接/数字，都会调用
+在「设置 → ⑧ QQ 消息 / 频道接入 → QQ 消息手动清理」中：
 
-```
+- 输入正整数天数，点击「按天数清理 QQ 消息」，删除早于该时间的 QQ 记录。
+- 点击「清空 QQ 消息」，删除所有未收藏 QQ 记录，包括时间未知的消息。
+- 两种操作均需确认，只影响 QQ，不清理其他来源，并保留已有 `star` 收藏标记。
+  当前界面没有收藏按钮，这项保护适用于数据中已有的标记。
+- 按天数清理保留时间未知的消息，避免误删；QQ 同步正在运行时不能清理。
+
+清理结果立即保存。普通重新同步仍保留历史，不会自动执行清理。
+QQ 桥接或剪贴板捕获的消息无法通过重新同步恢复，请谨慎删除。
+
+## 3d. B站：只需 UID，其余自动补全
+
+侧栏、来源筛选、诊断和强制同步入口统一显示为 **Bilibili**，
+同时包含动态与直播；未读数量合计，动态或直播任一启用时平台入口可用。
+卡片、详细同步报告和配置仍保留动态/直播分项，既有记录和标记不需要迁移。
+平台的「载入更早」只调用已启用的动态历史接口。
+
+动态与直播共享 **3 个账号检查位置**，包括常规检查、自动补齐、手动回溯和强制同步；
+动态最多占用 2 个，预留 1 个给直播，排队的直播任务优先执行。
+每次适配器调用结束后释放位置，不让整轮历史同步持续占用并发。
+两类检查频率仍各自设置，其他平台的并发行为不变。
+
+### 网页替代轮询
+
+在「设置 → ⑤ Bilibili 动态 / ⑥ Bilibili 直播」分别将**抓取策略**
+改为「仅网页」，再用内置浏览器登录 Bilibili。两者共用该登录会话。
+程序直接读取动态页面内容和直播页面已加载的房间状态，不主动请求监控 API；
+网页读取失败会明确报错，不自动回退到 API，也不会把未知状态当作下播。
+动态网页读取保留完整字符串编号，避免长编号舍入导致重复或错链。
+
+仅网页模式也停用动态历史 API：「同步」只读取网页当前显示的内容，
+不保证完整覆盖所选天数，不能通过「载入更早」调用历史接口。
+新增人员时的身份查询与自动补全仍会调用 API，此策略只控制轮询与同步。
+现有抓取策略不会被自动改写；「自动」仍是先尝试 API，失败后使用网页备用。
+网页自身可能调用 B站接口，因此不能保证免于风控；网页加载较重，
+多人监控时建议先用动态 180 秒、直播 90 秒或更长间隔观察。
+此方式需要桌面版内置浏览器，网页版、安卓及无界面模式暂不支持，
+选择后会提示不可用而不是悄悄请求 API。
+
+在监控名单填写 `biliUid` 并点击**自动补全**，
+或在粘贴框输入链接或数字，应用会调用：
+
+```text
 mid → 房间/名称   https://api.live.bilibili.com/room/v1/Room/getRoomInfoOld?mid=
 房间 → mid        https://api.live.bilibili.com/room/v1/Room/get_info?room_id=
 mid → 昵称/头像    https://api.live.bilibili.com/live_user/v1/Master/info?uid=
 ```
 
-实测：`688053738` → 直播间 `22529843` + 名称「卡诺娅Kanoa」；`25760587` → UID `1377545740` + 「やーちゃん_Ya酱」；无直播间时会明确说明而不是留空。查询失败不会打断粘贴流程（best-effort 包装）。
+验证示例：`688053738` → 直播间 `22529843` 和「卡诺娅Kanoa」；
+`25760587` → UID `1377545740` 和「やーちゃん_Ya酱」。
+无直播间时明确说明，不留空；查询失败不会中断整个粘贴流程。
 
 ## 3e. 主题与字号
 
-默认改为**浅色主题**（可切深色 / 跟随系统），基准字号 14px → **15.5px**，卡片标题 ≈16.4px，顶栏 A−/A＋ 或 设置 → ② 外观 的滑块（90%–170%，整体缩放而不是只放大字）。亮色下的每个颜色对都算过对比度：正文 **7.7:1**、时间戳 **5.9:1**、提示 **5.3–6.6:1**、各来源标签 **6.5–17:1**（全部过 WCAG AA；原先 `--ink3` 只有 3.8:1，已调深）。日期改成绝对显示（`11-27 21:04`）并加了「今天/昨天/11月25日」分节条。
+默认使用**浅色主题**，可切换为深色或跟随系统。
+基准字号由 14px 调整为 **15.5px**，卡片标题约 16.4px。
+顶栏 A−/A＋ 或「设置 → ② 外观」滑块支持 90%–170% 整体缩放。
 
+浅色主题的对比度：正文 **7.7:1**、时间戳 **5.9:1**、
+提示 **5.3–6.6:1**、来源标签 **6.5–17:1**，均达到 WCAG AA。
+原 `--ink3` 对比度仅 3.8:1，已加深。
+日期使用绝对时间，例如 `11-27 21:04`，并提供今天、昨天及日期分节条。
 
 ## 3f. MissEvan / 猫耳FM
 
-在监控名单里填「猫耳FM 主页 id」= 主页地址里的数字（`https://www.missevan.com/37680929/` → `37680929`）；
-粘贴该链接也会自动识别。监听三个 feed：
+在监控名单填写猫耳FM 主页地址中的数字：
+`https://www.missevan.com/37680929/` → `37680929`。
+粘贴链接也可自动识别，监控以下三个信息流：
 
-| feed | 接口（实测存在，公开可访问） |
+| 内容 | 接口 |
 | --- | --- |
 | 声音 | `/person/getusersound?user_id=&page_size=` |
 | 剧集 | `/dramaapi/getuserdramas?user_id=&page_size=` |
 | 音单 | `/person/getuseralbum?user_id=&page_size=` |
 
-必须说清楚的两件事（都实测过）：
+需要注意：
 
-* **匿名调用常返回空列表**：`{success:true, info:{Datas:[]}}` 是合法响应而不是错误（Ya酱的主页就是这样）。所以「无内容」不代表配置错了 —— 界面会直接提示改用内置浏览器登录后抓取（`persist:missevan`）。
-* **猫耳几乎不给日期**：剧集行没有任何时间字段，分集的 `create_time/modified_time/date` 实测都是 `0`（`/dramaapi/getdramainfo`、`/sound/getinfobyid` 等则直接 404）。因此这类条目会标 `时间未知`，并用 `更新至 NN 集` 作为「有新内容」的判据，而不是伪造一个时间。
+- **匿名请求经常返回空列表**：`{success:true, info:{Datas:[]}}` 是合法响应，
+  不代表配置错误。Ya酱主页存在此情况，界面会提示使用内置浏览器登录后抓取，
+  会话保存在 `persist:missevan`。
+- **平台很少提供日期**：剧集行缺少时间字段，分集的
+  `create_time/modified_time/date` 可能均为 `0`；
+  `/dramaapi/getdramainfo`、`/sound/getinfobyid` 等探测接口返回 404。
+  条目标记为「时间未知」，以「更新至 NN 集」判断更新，不伪造时间。
 
-## 4. Notifications
+## 4. 通知
 
-* 🔴 live-start and ⏹ live-end always bypass the burst-coalescing window
-* keyword list (default `配信, 直播, LIVE, ガチャ, 緊急`) breaks through 免打扰时段
-  and is highlighted in the timeline
-* 直播看板 shows both streaming platforms side by side — she simulcasts YouTube +
-  Bilibili, so a single 开播 event per session is announced (3-minute dedupe)
-* tray: unread count, live state, pause, check-now, quick links
-* Windows taskbar overlay badge via `assets/badge.png`
+- 🔴 开播和 ⏹ 下播事件绕过批量合并窗口。
+- 关键词列表默认包含 `配信, 直播, LIVE, ガチャ, 緊急`，
+  可突破免打扰时段，并在信息流中高亮。
+- 直播看板并列显示 YouTube 和 B站直播；同时开播时按场次去重，
+  默认 3 分钟内只通知一次。
+- 托盘显示未读数量、直播状态，并提供暂停、立即检查和快捷链接。
+- Windows 任务栏叠加角标使用 `assets/badge.png`。
 
-Timings (all adjustable): Bilibili live 45s · YouTube/X 120s · Bilibili 动态 180s.
-Live-start latency ≈ that interval; posts are batched per poll.
+轮询间隔可调整：B站直播 45 秒，YouTube/X 120 秒，B站动态 180 秒。
+开播检测延迟通常接近轮询间隔，普通动态按每轮结果批量处理。
 
+## 4a. 回溯多少天与「载入更早」
 
-## 4a. 回溯多少天 / 「载入更早」
+「设置 → ② 通知与常规 → **同步最近 / 自动保留 / 每次『载入更早』的天数**」默认 7 天：
 
-设置 → ② 通知与常规 → **「初次抓取 / 每次『载入更早』的天数」**（默认 7 天）：
+- 首次运行仅保存最近 `backfillDays` 天的内容，不自动获取更早历史。
+- 在信息流底部、诊断行或侧栏右键点击**更早 7 天**，
+  每次向前推进相同天数，静默入库，不弹通知。
+- 每个账号在 `state.json` 中保存 `coveredFromTs` 和独立游标：
+  B站 `offset`、X `next_token` 或 GraphQL 游标、YouTube 续页令牌、
+  QQ `msg_id`；下次从断点继续。
+- `historyChunkDays` 可单独设置历史加载步长。
+- 侧栏显示「至 M/D ↓」表示可继续加载，「至 M/D ✓」表示已到最早内容。
+- 单次最多 8 页、约 300 条，避免一次加载过多；
+  关闭跨日自动清理时，`maxItems` 控制旧式保留条数。
 
-* 首次运行只写入最近 `backfillDays` 天内的内容；更早的不会自动拉
-* 想看更早的：信息流底部（或 诊断每行、侧栏右键）点 **「更早 7 天」** —— 每次把窗口再往前推**同样的天数**，只把结果静默入库，**不弹通知**
-* 拉过的进度按账号记在 `state.json` 的 `coveredFromTs` + 各自的游标（B站 offset / X next_token 或 GraphQL cursor / YouTube continuation token / QQ msg_id），下次点会从上次断点继续
-* `historyChunkDays` 想让每次步长不同于初始回溯，就单独设
-* 侧栏每个来源会显示 **「至 M/D ↓」**（还能继续挖）或 **「至 M/D ✓」**（已到底）
-* 上限：单次最多 8 页 / ~300 条，防止手滑把几年的量一次拉完；`maxItems` 决定信息流总共留多少条（超出的最早内容会被裁掉，游标仍在，重取即可）
+### 跨日自动清理
 
-各来源能回溯到什么程度（都实测/核对过）：
+默认开启，可在同一设置区关闭。所有平台使用设置中的 `backfillDays`，
+按**设备本地自然日**保留 N 天，包含今天及前 N−1 天。
+例如设为 7 天、今天是 11 月 29 日：保留 11 月 23 日整天起的记录；
+只有跨到 11 月 30 日后，才会删除 11 月 23 日的记录，不按小时或分钟逐条过期。
+
+每天成功清理最多一次，并保存日期标记；错过午夜时在下次启动补做。
+检查或同步正在运行时，等空闲后再清理。修改天数、重新同步或手动载入旧历史，
+不会在已经清理过的当天再次触发删除；临时同步天数也不会改变保留天数。
+已有收藏标记和时间未知的记录保留，去重记录及同步游标不清空。
+开启后不使用旧式条数上限提前裁掉当天内容。
+
+**注意：更早的手动回溯记录会在下一次跨日清理时删除，QQ 本地记录无法靠重新同步恢复。**
+关闭自动清理可长期保存历史；QQ 手动清理和手动清空仍须用户主动操作。
 
 | 来源 | 回溯方式 | 说明 |
 | --- | --- | --- |
-| Bilibili 动态 | `feed/space` 的 `offset` 游标翻页 | 可行；受 B站风控影响，登录后成功率更高 |
-| YouTube | 频道「视频」页 innertube continuation | **实测可用**：一次点拉到 30 条、日期从相对标签（`1 か月前`/`2 年前`）换算，覆盖到 2022-11 |
-| X | API v2 `start_time`/`end_time` + `next_token`；或登录 Cookie 模式的 GraphQL cursor | 需要凭据；匿名 syndication / RSS **没有分页**，会明确告知 |
-| QQ 频道 | 仅 REST 模式按 `msg_id` 向前翻 | `bridge` / `gateway` 是实时推送，无历史，界面会说明而不是静默失败 |
+| B站动态 | `feed/space` 的 `offset` 游标 | 受风控影响，登录后成功率更高 |
+| YouTube | 视频页的 innertube 续页接口 | 历史验证一次取得 30 条，日期由相对标签换算，覆盖到 2022-11 |
+| X | API v2 的 `start_time`、`end_time`、`next_token`，或 Cookie GraphQL 游标 | 需要凭据；匿名 syndication 和 RSS 没有分页能力 |
+| QQ 频道 | REST 模式按 `msg_id` 翻页 | 本地桥和网关只接收实时推送，不提供历史 |
 
-## 4c. Font scaling must not break scrolling (v1.3.2)
+## 4c. 字号缩放不应破坏滚动（v1.3.2）
 
-`fontScale` is applied as CSS `zoom` **only to non-scrolling boxes**. The shipped bug
-was `document.body.style.zoom` combined with `.layout{height:calc(100vh - 96px)}` and
-`html,body{overflow:hidden}`: zoom scales the vh-derived height too, so the layout grew
-past the window (measured: 84 px overflow at 115%, 358 px at 150%) with no scrollable
-ancestor — the bottom of the settings was clipped and unscrollable, scrollbar included.
-Now the shell is flex-based (no `vh`), `.content`/`.sources` are never zoomed (only their
-children), `scrollbar-gutter:stable` reserves the gutter, and the settings pane gained a
-sticky jump-chip bar plus keyboard scrolling (PageUp/PageDown/Space/arrows/Home/End) so
-reachability never depends on a wheel gesture. `test/layout.test.js` locks all of this in.
+`fontScale` 通过 CSS `zoom` **只作用于非滚动容器**。
+旧版将 `document.body.style.zoom` 与 `.layout{height:calc(100vh - 96px)}`
+和 `html,body{overflow:hidden}` 组合使用，导致视口高度也被缩放。
+115% 缩放时溢出 84px，150% 时溢出 358px，且没有可滚动父容器，
+设置底部及滚动条被裁掉。
 
-## 4d. Dates: one format, no invented times (v1.3.4)
+修复后外壳采用不依赖 `vh` 的弹性布局；
+`.content` 和 `.sources` 不缩放，只缩放内部子元素。
+`scrollbar-gutter:stable` 预留滚动条空间，设置页增加固定跳转栏，
+并支持 PageUp、PageDown、空格、方向键、Home 和 End。
+相关约束由 `test/layout.test.js` 验证。
 
-Every displayed date is `2026年11月27日 21:04` (`fmtCN`), day dividers add the weekday
-and a 今天/昨天 hint. Two real bugs were fixed behind that:
+## 4d. 日期统一格式，不编造时间（v1.3.4）
 
-* **`58876年1月18日`** - QQ desktop emits 16-digit **microsecond** timestamps; the old
-  "bigger than 1e12 means ms" rule passed them straight through. `normTs()` now classifies
-  seconds / ms / µs / ns by magnitude and accepts digit strings and fractional seconds
-  (`Get-Date -UFormat %s`), verified against all four units.
-* **text dates silently zeroed** - `'1795797209943'` returned 0, so valid items rendered as
-  时间未知. `toTs()` now tries the numeric path first, then relative/absolute text.
-* unrecognisable values (e.g. a Bilibili dynamic id) stay 时间未知 / `≈` while the item is
-  still sortable and still alerts - no fabricated date.
+显示日期统一为 `2026年11月27日 21:04`（`fmtCN`），
+日期分节条同时显示星期及今天、昨天提示。修复的问题：
 
-## 4e. The N-day window is fetched, not assumed (v1.3.5)
+- **异常年份 `58876年1月18日`**：QQ 桌面提供 16 位微秒时间戳，
+  旧规则将其误当毫秒。`normTs()` 现在按数量级区分秒、毫秒、微秒和纳秒，
+  支持数字字符串及小数秒，例如 `Get-Date -UFormat %s`。
+- **文本时间被置零**：`'1795797209943'` 曾被解析为 0，导致有效内容显示时间未知。
+  `toTs()` 现在先解析数字，再解析相对或绝对日期文本。
+- 无法识别的值，例如 B站动态 ID，仍标记为「时间未知」或 `≈`；
+  条目保留排序和通知能力，不伪造日期。
 
-Three separate problems were hiding behind "我设置了 7 天":
+## 4e. 实际抓取 N 天窗口，而不是假定已覆盖（v1.3.5）
 
-* **The horizon label lied.** `coveredFromTs` was a monotonic minimum: once a
-  backfill (or a relative label such as "4 年前" -> `now - 4y`) pushed it to 2021 it
-  stayed there forever, so the sidebar kept saying 现至 2021年12月2日 regardless of what
-  the feed held. The paging frontier and the stored data are now separate numbers, and
-  every "covered" statement comes from `windowStatus()` over the rows actually stored.
-* **A poll only fetched page 1.** `检查更新` now auto-pages each source's own cursor
-  (`fillWindow`, max 3 pulls, silent, never older than the window) until the configured
-  `backfillDays` range is continuous, and re-checks every 30 min or when the setting
-  changes. If a strategy cannot page, the status row says why ("未配置 X 凭据…").
-* **Accounts were serialized.** All accounts of a source now run concurrently inside one
-  pass (index-stable so the sidebar order is unchanged, and an exception in one account
-  cannot abort the others), on top of the per-source independent timers.
+设置 7 天窗口时，原有三个独立问题：
 
-YouTube community posts are extracted too: the Videos RSS has none, so the adapter posts
-an innertube `browse` with the Posts tab params, follows continuations until the window
-floor, and maps `postRenderer` (id, text, images, poll choices, votes, `/post/<id>` URL).
-Only relative labels exist there, so rows carry `tsApprox` ("≈ 3 天前") or `timeUnknown`.
-Verified live: 12 videos + 12 posts in one pass; toggles in 设置 -> ⑦ YouTube.
+- **覆盖标签不准确**：`coveredFromTs` 只会变小，曾被历史加载或
+  「4 年前」等相对标签推进到 2021 后便一直停留在那里。
+  现在分别保存分页边界和实际数据范围，覆盖状态由
+  `windowStatus()` 根据已保存条目计算。
+- **轮询只抓第一页**：「检查更新」现在通过 `fillWindow` 按来源游标自动续页，
+  最多补抓 3 次，保持静默且不越过窗口起点；每 30 分钟或配置变化后重新检查。
+  不支持分页的策略会说明原因，例如未配置 X 凭据。
+- **账号串行执行**：同一来源的账号现在并发轮询，结果保持原有顺序；
+  单个账号异常不会中断其他账号，各来源仍使用独立计时器。
 
-## 4f. Forced resync + archive integrity (v1.3.6)
+YouTube 社区动态也会抓取。视频 RSS 不含社区动态，适配器通过带动态页参数的
+innertube `browse` 请求和续页取得 `postRenderer`，
+解析 ID、文本、图片、投票选项、票数及 `/post/<id>` 链接。
+只有相对日期时使用 `tsApprox` 或 `timeUnknown`。
+历史实测单轮取得 12 个视频和 12 条动态，开关位于 YouTube 设置。
 
-`Manager.resync(source|'all', { days })` re-pulls the whole window for every account:
+## 4f. 强制同步与归档完整性（v1.3.6）
 
-* clears per-account incremental cursors first (`CURSOR_KEYS`: `sinceId`, `offset`,
-  `page*`, `history*`, `posts*`, `lastMsgId`, `coveredFromTs`, `window*`, `seen`) while
-  deliberately keeping identity (`channelId`, `userId`, `wbiKey`, `buvid`) and the live
-  state machine (`live`, `liveVideoId`, `startedAt`, `liveStartSig`) - wiping those would
-  re-announce an ongoing stream as a new 开播;
-* inserts `mergeItem()`-style: bypasses the "already seen" skip so a row lost from
-  `items.json` comes back, refreshes existing rows in place, and preserves `read`/`star`;
-* sweeps with each adapter's own paging until the floor is reached (12 pages max), keeps
-  only in-window rows, never deletes older history, and is silent (no notifications);
-* reports per source/account: fetched / added / refreshed / outside / pages / covered plus
-  the real reason paging was impossible, e.g. `未配置 X 凭据…`, `翻页失败：HTTP 412`;
-* regular polls are held off for that source while a sweep runs (`{ skipped: 'resync' }`).
+`Manager.resync(source|'all', { days })` 对每个账号重新抓取整个窗口：
 
-The store stopped being the weak link: atomic temp+fsync+rename writes, a recovery point
-guaranteed **after** every write (`.bak1`/`.bak2`), backup-first on shrink, damaged files
-quarantined as `items.json.corrupt-<ts>` instead of silently loading as empty, ENOSPC
-keeping the old archive. Live proof (`scripts/verify-resync.js`): truncating
-`items.json` right after a one-write session used to recover 0 rows; it now recovers all 6.
+- 先清理账号增量游标。`CURSOR_KEYS` 包括 `sinceId`、`offset`、
+  `page*`、`history*`、`posts*`、`lastMsgId`、`coveredFromTs`、
+  `window*` 和 `seen`。
+  保留身份字段 `channelId`、`userId`、`wbiKey`、`buvid`，
+  以及直播状态 `live`、`liveVideoId`、`startedAt`、`liveStartSig`，
+  避免把正在进行的直播再次通知为新开播。
+- 按 `mergeItem()` 方式合并：绕过已见跳过逻辑，恢复丢失条目，
+  原位刷新已有条目，并保留 `read` 和 `star`。
+- 使用各适配器自身的分页能力，最多 12 页，只接收本次窗口内内容，
+  不删除更早历史，也不触发通知。
+- 按来源和账号报告抓取、新增、刷新、窗口外、页数及覆盖状态；
+  无法翻页时提供真实原因，例如未配置 X 凭据或 HTTP 412。
+- 同一来源同步期间暂停普通轮询，返回 `{ skipped: 'resync' }`。
 
-## 4g. Telegram bot: alerts + remote commands (v1.3.7)
+存储使用临时文件、`fsync` 和原子重命名。
+每次写入后均保留 `.bak1`、`.bak2` 恢复点；数据缩小时先备份。
+损坏文件隔离为 `items.json.corrupt-<ts>`，不会静默当作空归档；
+磁盘空间不足（`ENOSPC`）时保留旧文件。
 
-`src/core/telegram.js` is a dependency-free Bot API client plus command loop, wired in
-`src/main/main.js` as `tgBot`; the alert fan-out became a small router so an item can go
-to the existing forwarder *and* the bot without duplicating (when
-`forward.provider === 'telegram'` the bot copy is suppressed).
+`scripts/verify-resync.js` 验证单次写入后截断 `items.json` 的恢复能力：
+旧版恢复 0 条，修复后恢复全部 6 条。
 
-* Credentials are not duplicated: the bot reads `forward.telegramToken` /
-  `forward.telegramChat`; `telegram.*` only configures behaviour (`alerts`,
-  `commands`, `urgentOnly`, `silent`, `preview`, `pollTimeout`, `apiBase`, `allowChats`,
-  `bootstrap`), all clamped in `config.normalize` (a non-https `apiBase` is rejected).
-* Transport details that actually bite: `text` is split at Telegram's 4096-char cap
-  (newline-first), HTTP 429 honours `parameters.retry_after` with one bounded retry,
-  `{ok:false,description}` is surfaced as a failure (never a silent success), and
-  long polling sets an HTTP timeout larger than the server's with `retries: 0` because
-  retrying `getUpdates` would duplicate updates.
-* Two escaping modes: alert text is HTML-escaped as untrusted data; our own command
-  replies are pre-rendered markup whose fields are escaped individually (`rawHtml`),
-  otherwise `<a href=…>` would arrive as literal text.
-* Commands: `/status` `/now [src]` `/sync [days] [src]` `/latest [n]` `/mute <min>`
-  `/chatid` `/help`, mapped to the manager (`check`, `resync`, `feed`) and the notifier.
-  Authorization = configured chat id ∪ `allowChats`; bootstrap mode only reports the id.
-* The `getUpdates` offset lives in `state.json` (`stateFor('telegram','bot')`) so a
-  restart cannot replay yesterday's `/sync`. 409 (second poller / webhook) and 401
-  (bad token) stop the loop with a readable reason.
-* Verified without touching api.telegram.org: `scripts/verify-telegram.js` runs a loopback
-  mock Bot API against the real manager - alert routed and escaped, five commands
-  answered, real forced sync performed from `/sync 7`, offset 105 persisted and resumed
-  with no replay, 429 handled with exactly one extra call.
+## 4g. Telegram 机器人：通知与远程命令（v1.3.7）
 
-Migration handling (v1.3.8): Telegram silently upgrades groups to supergroups and the
-chat id changes to a `-100…` value, which makes every later `sendMessage` fail with
-"Bad Request: group chat was upgraded to a supergroup chat". The bot now consumes
-`migrate_to_chat_id` updates, records the alias, auto-adopts the new id through
-`hooks.setChatId`, and greets `new_chat_members` with the group's id + the privacy-mode
-note. API errors are translated into actionable Chinese hints (`chat not found` → send
-/start first; `409` → another poller/webhook holds the token).
+`src/core/telegram.js` 提供无额外依赖的 Bot API 客户端和命令循环，
+在 `src/main/main.js` 中以 `tgBot` 接入。
+通知可同时进入已有转发器和机器人；当 `forward.provider === 'telegram'` 时，
+抑制机器人重复副本。
 
-The WebView/Android host builds a real `TelegramBot` (alerts + commands + local `/mute`
-respect), it no longer answers "desktop only" for test/send.
+- **共用凭据**：读取 `forward.telegramToken` 和 `forward.telegramChat`。
+  `telegram.*` 仅配置行为，包括 `alerts`、`commands`、`urgentOnly`、
+  `silent`、`preview`、`pollTimeout`、`apiBase`、`allowChats` 和 `bootstrap`。
+  `config.normalize` 限制有效范围，拒绝非 HTTPS 的 `apiBase`。
+- **传输限制**：文本按 Telegram 的 4096 字符上限拆分，优先在换行处分段。
+  HTTP 429 遵循 `parameters.retry_after`，仅额外重试一次。
+  `{ok:false,description}` 直接显示失败。长轮询的客户端超时大于服务端超时，
+  并设置 `retries: 0`，避免重复获取更新。
+- **转义规则**：通知文本作为不可信数据进行 HTML 转义；
+  命令回复使用预先生成的标记，仅逐项转义字段（`rawHtml`），
+  避免链接标记显示成纯文本。
+- **命令**：`/status`、`/now [src]`、`/sync [days] [src]`、
+  `/latest [n]`、`/mute <min>`、`/chatid`、`/help`，
+  分别调用管理器的检查、同步、信息流查询和通知控制。
+  授权范围为已配置会话 ID 与 `allowChats` 的并集；引导模式只报告会话 ID。
+- **恢复与错误**：`getUpdates` 偏移量保存在
+  `state.json` 的 `stateFor('telegram','bot')` 中，重启不会重放旧命令。
+  409 表示其他轮询器或 Webhook 占用，401 表示令牌错误，均会停止循环并说明原因。
+- **本地验证**：`scripts/verify-telegram.js` 使用模拟 Bot API 和真实管理器，
+  验证通知路由、转义、五条命令、`/sync 7` 强制同步、偏移量 105 的保存与恢复，
+  以及 429 时恰好多调用一次。
 
-Setup notes (BotFather, group privacy mode, mirror `apiBase` for blocked networks) are in
-`app-builds/README-使用说明.md`.
+v1.3.8 增加群迁移处理：普通群升级为超级群后，会话 ID 变成 `-100…`，
+旧 ID 发送会返回 `Bad Request: group chat was upgraded to a supergroup chat`。
+机器人读取 `migrate_to_chat_id`，保存别名，通过 `hooks.setChatId` 更新 ID，
+并在 `new_chat_members` 事件中提示群 ID 和隐私模式说明。
+接口错误同时给出操作建议，例如 `chat not found` 时先发送 `/start`，
+409 时检查是否有其他轮询器或 Webhook。
 
-## 4h. Why 动态 came back empty while logged in (v1.3.9)
+WebView/Android 也创建真实 `TelegramBot`，支持通知、命令及本地静音，
+不再对测试发送提示仅桌面可用。
+BotFather、群隐私模式及受限网络下 `apiBase` 的历史配置说明位于
+`app-builds/README-使用说明.md`。
 
-The report was "logged in, still zero dynamics, and the app says 正常". Reviewing
-`bilibiliDynamic.check()` showed three distinct failures collapsing into one healthy-looking
-row, plus two concrete bugs:
+## 4h. 已登录却仍抓不到 B站动态（v1.3.9）
 
-* **Risk control looked like an empty account.** Bilibili answers `-352/-412` with HTTP 200,
-  `biliData()` returned null, and `blocked` needed `!!error` - fine for the throw path, but
-  the retry that a stale fingerprint needs did not exist. `apiFetch()` now detects the
-  business code (`isRisk`), rotates the wbi key *and* buvid3, re-signs, and retries once.
-* **The logged-in session was skipped.** The browser fallback only ran when the API *threw*,
-  so an "OK, empty items" reply (what a stale/anonymous fingerprint gets) never tried the
-  session the user had just logged into. The condition is now "nothing collected", so the
-  WebView session actually gets used.
-* **A parser-shape change masqueraded as health.** `raws.length > 0 && items.length === 0`
-  is our bug, not theirs: it now reports `接口结构变化：抓到 N 条但解析出 0 条` with a hint to
-  send the 诊断 log, instead of `0 条动态 · 正常`.
-* `ok` is no longer `true` for an empty sweep, and the resync table prints `抓到 0 条` rather
-  than `正常` when nothing was fetched - the exact misleading cell from the screenshot.
-* `manager.bilibiliAuth()` reports whether SESSDATA is actually in play and whether it came
-  from the embedded browser or a paste, surfaced as a line in 设置 → ⑤ Bilibili 动态.
+用户反馈已登录、动态为零，但状态显示正常。
+检查 `bilibiliDynamic.check()` 后发现多个失败被混为正常空列表：
 
-`新艺名` had a separate cause: `mergeAccounts()` spread the stored account over the derived
-one, so a saved auto-label (from the `＋ 手动新增一行` template) outlived the rename forever.
-Auto-shaped labels now follow the talent name, while a genuinely custom label (or
-`labelCustom: true`) is preserved.
+- **风控误判为空账号**：B站可能用 HTTP 200 返回业务错误 `-352/-412`。
+  `apiFetch()` 现在通过 `isRisk` 识别，更新 WBI 密钥和 buvid3，
+  重新签名后重试一次。
+- **跳过登录会话**：旧版只在 API 抛异常时使用浏览器兜底；
+  正常响应但列表为空时，刚登录的会话不会被读取。
+  现在只要没有取得内容，就尝试浏览器会话。
+- **解析结构变化被当作正常**：`raws.length > 0 && items.length === 0`
+  表示解析器未识别数据。现在报告抓到 N 条但解析出 0 条，并提示提交诊断日志。
+- 空同步不再返回 `ok: true`；同步结果显示抓到 0 条，而不是正常。
+- `manager.bilibiliAuth()` 报告 `SESSDATA` 是否实际生效，
+  以及来自内置浏览器还是手动粘贴，在 B站动态设置中显示。
 
-## 4i. MissEvan streaming rooms (v1.4.0)
+名称一直显示「新艺名」是另一个问题：`mergeAccounts()` 让保存的账号标签
+覆盖自动生成标签，导致模板名称无法随人员改名更新。
+现在自动标签跟随人员名称，真正的自定义标签及 `labelCustom: true` 保留。
 
-Ya-chan's room is `869215180`, cross-checked against the API rather than trusted:
-`/api/v2/live/869215180` returns `creator_id: 37680929` and `creator.user_id: 37680929`,
-the same person id as `https://www.missevan.com/37680929/`.
+## 4i. 猫耳FM 直播间（v1.4.0）
 
-* `talent.missEvanRoom` -> derived account `roomId`; the account id is deliberately a
-  separate namespace (`/api/v2/live/37680929` 404s), so it cannot be guessed from the
-  person id.
-* `fetchRoom()` reads `status.open` / `broadcasting` / `open_time` / `close_time` /
-  `statistics.online|accumulation|attention_count` and yields `live_start` / `live_end`
-  items through the same state machine as bilibiliLive, with the duration taken from the
-  real timestamps (measured against her last stream: 22:31 -> 01:13 = 162 minutes).
-* Probing is throttled (60 s while live, 5 min backoff after a failure).
-* **Discovery fallback**: MissEvan exposes no user->room endpoint (five path guesses 404;
-  `/api/v2/chatroom/search` exists but rejects every parameter shape tried), so when the
-  room field is empty the adapter sweeps `/api/v2/chatroom/open/list?page_size=100`
-  (~340 rooms, at most every 30 min) and matches `creator_id`, persisting the room id it
-  learns. An empty configured field plus no match reports `未填猫耳直播间 id`.
-* Latent bug found while wiring this: the adapter read `account.missevanId` but
-  `deriveAccounts()` writes `missEvanId`, so three call sites only worked through the
-  `account.key` fallback - that fallback yields NaN for the new `room-<id>` keys. Replaced
-  by one `uidOf()` that accepts both spellings and only treats numeric keys as ids.
-* A pre-existing test leaked a `mv.check` stub into later tests (adapters are module
-  singletons); it now restores the original.
+Ya酱直播间为 `869215180`。
+`/api/v2/live/869215180` 返回的 `creator_id` 与 `creator.user_id`
+均为 `37680929`，与主页 ID 一致。
 
-## 4j. Self-healing the migrated group id (v1.4.1)
+- `talent.missEvanRoom` 生成账号的 `roomId`。
+  房间 ID 与人员 ID 是不同命名空间，不能将主页 ID 当作房间号。
+- `fetchRoom()` 读取 `status.open`、`broadcasting`、`open_time`、
+  `close_time`、`statistics.online|accumulation|attention_count`，
+  使用与 B站直播相同的状态机生成 `live_start` 和 `live_end`。
+  时长由实际时间戳计算，历史场次 22:31 → 01:13 为 162 分钟。
+- 直播中每 60 秒探测一次，失败后退避 5 分钟。
+- **自动发现兜底**：平台未提供可用的人员到房间查询接口。
+  房间字段为空时，最多每 30 分钟扫描
+  `/api/v2/chatroom/open/list?page_size=100`，
+  按 `creator_id` 匹配并保存房间号。没有配置且未匹配时明确提示。
+- 修复 `account.missevanId` 与 `deriveAccounts()` 写入的
+  `missEvanId` 大小写不一致问题。统一由 `uidOf()` 兼容两种拼写，
+  仅将纯数字账号键当作 ID，避免 `room-<id>` 得到 `NaN`。
+- 修复测试中 `mv.check` 替身未恢复的问题，防止影响其他测试。
 
-`getUpdates` only keeps ~24 h of updates, so if the group was upgraded to a supergroup
-*before* the bot started polling, the `migrate_to_chat_id` service message is gone and no
-listener can adopt the new id - the user just sees `sent 0 / failed 5` plus
-`Bad Request: group chat was upgraded to a supergroup chat`. Because that transform is
-deterministic (a basic group `-(peerId)` becomes `-100(peerId)`), `send()` now re-derives
-the id with `migratedChatId()`, retries once, and persists it through `hooks.setChatId`,
-which also repairs the forwarder path since both read `forward.telegramChat`.
-Safety: ids that already carry `-100`, positive user ids, or implausible lengths are never
-rewritten (tested), and if both ids fail the error names both plus the manual route
-(`/chatid@yourbot` in the group, then 用最近会话).
+## 4j. 自动修复已迁移的 Telegram 群 ID（v1.4.1）
 
-## 4k. Parser drift and interpretable empties (v1.4.2)
+`getUpdates` 只保留约 24 小时更新。
+如果机器人开始轮询前群已升级，迁移服务消息可能已过期，
+用户只能看到发送失败和超级群迁移错误。
 
-User report: "X and Bilibili are logged in but still erroring". The forced-sync table
-answered the question precisely - `Bilibili 动态: 抓到 13 条但解析出 0 条` (fetch fine,
-**our parser** dropped everything) and `X: 窗口外 99 / 抓取 0` (fetch fine, that account
-simply has nothing inside the 30-day window). Fixes:
+普通群 `-(peerId)` 到超级群 `-100(peerId)` 的转换有确定规则。
+`send()` 现在使用 `migratedChatId()` 推导新 ID，重试一次，
+通过 `hooks.setChatId` 保存；转发器共用 `forward.telegramChat`，也会同步修复。
 
-* `dynId()` / `dynText()` accept the current and legacy spellings (`id`, `id_str`,
-  `dynamic_id(_str)`, nested `content/card/origin/modules`, and opus bodies under
-  `module_dynamic.opus.summary` / `rich_text_nodes`), so a field rename upstream no longer
-  silently zeroes the feed.
-* when items *still* fail to parse, `check()` logs the real key paths (`结构样本 …`) and
-  returns `shapeSample`, because this sandbox gets HTTP 412 from Bilibili and cannot
-  reproduce user payloads - the log line makes the next report actionable.
-* resync rows now carry `newestSeen` (the newest item the sweep saw, including
-  window-rejected ones) and show it as `｜抓到最新 …`, which separates "logged in, nothing
-  new" from "login/风控 failed" - and the note now combines the adapter's `detail` and
-  `hint` (reason + remedy) instead of one or the other.
+已有 `-100` 前缀、正数用户 ID 或长度不合理的 ID 不改写。
+两个 ID 都失败时，错误同时列出它们，并提示在群内使用
+`/chatid@yourbot` 后选择「用最近会话」。
 
-## 4l. The clipboard feedback loop (v1.4.7)
+## 4k. 适配接口结构变化，解释空结果（v1.4.2）
 
-QQ capture is clipboard-based, so *anything* the user copies becomes a candidate message -
-including text this app renders itself. `やーちゃん · QQ 频道` (an account label) showed up in
-the feed as a "QQ message". Three layers now prevent that: label-shaped lines are rejected in
-`interpretClipboard`, `manager.noteSelfCopy()` tracks text the app writes to the clipboard
-(hash, 10 min TTL) and `ingestClipboard` refuses it, and `purgeSelfCaptured()` removes rows
-older builds already stored while clearing the matching `seen` entries so real future copies
-are not deduped away. Renderer copy buttons announce their writes via `clip:self`.
+用户反馈 X 和 B站都已登录，但仍报错。强制同步结果区分了两种情况：
+B站抓到 13 条却解析出 0 条，是解析器问题；
+X 抓到窗口外 99 条而窗口内为零，表示该账号近 30 天没有内容。
 
-## 4m. Why polling stopped surfacing new 动态 (v1.5.1)
+- `dynId()` 和 `dynText()` 兼容新旧字段：
+  `id`、`id_str`、`dynamic_id(_str)`、
+  嵌套的 `content/card/origin/modules`，
+  以及 `module_dynamic.opus.summary` 和 `rich_text_nodes`。
+- 仍无法解析时，`check()` 记录真实键路径并返回 `shapeSample`。
+  受限环境无法直接复现用户响应时，结构日志可用于定位。
+- 同步结果增加 `newestSeen`，包含被窗口过滤的最新内容，
+  显示「抓到最新……」，以区分无新内容和登录、风控失败。
+  说明同时展示适配器的 `detail` 与 `hint`，不再二选一。
 
-`apiFetch()` (the path `check()` uses) read **and advanced** the paging cursor:
+## 4l. 防止剪贴板捕获自身内容（v1.4.7）
+
+剪贴板捕获会把用户复制的任何文本作为候选消息，
+包括应用自身的账号标签，例如「やーちゃん · QQ 频道」。
+以下三层防止误入库：
+
+1. `interpretClipboard` 拒绝标签形状的文本。
+2. `manager.noteSelfCopy()` 记录应用写入剪贴板的文本哈希，
+   有效期 10 分钟，`ingestClipboard` 拒绝重新捕获。
+3. `purgeSelfCaptured()` 清理旧版本已经保存的误捕获条目，
+   同时清理对应 `seen`，避免影响之后的真实消息。
+
+渲染界面的复制按钮通过 `clip:self` 报告自身复制操作。
+
+## 4m. B站轮询不再推进到旧动态（v1.5.1）
+
+旧版 `check()` 使用的 `apiFetch()` 同时读取并推进分页游标：
 
 ```js
 offset: state.offset || '',  page: state.page || 1,
 ...
-state.offset = data.offset;  state.page += 1;      // ← the bug
+state.offset = data.offset;  state.page += 1;      // 问题：普通轮询也推进历史游标
 ```
 
-`loadOlder()` read and wrote the *same* two keys. So the first poll moved the cursor to
-page 2, the next to page 3, and a single 载入更早 (or the automatic window fill, which runs
-on the same code path) jumped it deep into history. Every later poll then requested an
-progressively **older** page: brand-new dynamics at the head of the feed were never fetched
-again, which is precisely the reported "动态 is not updating new posts for poll".
+`loadOlder()` 使用相同字段，导致每次轮询或历史加载都继续向更旧页面推进，
+再也不请求最新一页。
 
-Fix: the poll always reads the head (`offset: ''`, `page: 1`) and records only the
-continuation token in `state.latestOffset`; backfill keeps its own `state.historyOffset` /
-`state.historyPage`, seeded once from `latestOffset` so 载入更早 continues right after the
-newest page instead of re-reading it. Both cursor families are in `CURSOR_KEYS`, so a forced
-resync resets them together. Two regression tests now pin the HTTP query actually sent:
-three consecutive polls must request `head` three times, and a poll following a backfill must
-still start at the head.
+修复后普通轮询始终请求首页（`offset: ''`、`page: 1`），
+仅保存续页令牌到 `state.latestOffset`。
+历史加载使用独立的 `state.historyOffset` 和 `state.historyPage`，
+首次从 `latestOffset` 开始，避免重读首页。
+两组字段均加入 `CURSOR_KEYS`，强制同步时一起重置。
 
-## 4n. YouTube was polling one channel for everyone (v1.5.5)
+回归测试验证：连续三次轮询均请求首页，历史加载后的轮询仍从首页开始。
 
-`deriveAccounts()` already gives every talent with a `youtubeHandle` / `youtubeChannelId`
-its own account, but `check()` resolved and polled **`cfg.handle`** - the single field in
-设置 → ⑦. With several people in the list, all of them polled the same channel, and the
-extra accounts produced nothing (their rows deduped against the first channel's), which is
-what "monitoring all users with youtube channels?" exposed.
+## 4n. YouTube 按人员监控独立频道（v1.5.5）
 
-* `acctTarget(ctx)` resolves per account: `account.channelId` → `@handle` key → `UC…` key,
-  falling back to `cfg.handle` only for a source configured without talent rows; the
-  resolved id and handle are cached in that account's own state.
-* `probeLive` and every `accountLabel` now use the account (no hardcoded person).
-* A channel whose feed is valid but empty reports 「该频道没有公开视频」 with `ok: true`
-  instead of throwing `rss unavailable`; a genuinely broken feed is still loud
-  (`ok: false`, `订阅源不可用…` + the underlying reason), and RSS failures no longer abort
-  the live/post probes for that channel.
-* `normalize()` dedupes accounts sharing one key: two people on the same channel become a
-  single poll entry whose label keeps both names (double-polling one feed would otherwise
-  burn quota and silently dedupe the second account's rows).
-* 设置 → ⑦ now lists exactly which people are monitored and the handle field is labelled
-  「默认频道 handle（名单未填时兜底）」 so its role is unambiguous.
+`deriveAccounts()` 已按人员生成 YouTube 账号，
+但旧版 `check()` 只使用设置中的单一 `cfg.handle`，
+导致所有人员轮询同一个频道，后续账号又被去重而没有内容。
 
-## 4o. Telegram alerts are one image + three lines (v1.6.0)
+- `acctTarget(ctx)` 按账号解析：`account.channelId` → `@handle` 账号键 →
+  `UC…` 账号键。仅未通过人员名单配置时才回退到 `cfg.handle`。
+  解析出的 ID 和账号名保存在各账号独立状态中。
+- `probeLive` 和 `accountLabel` 使用实际账号，不再写死人员。
+- 有效但空的频道订阅源返回 `ok: true`，说明没有公开视频；
+  真正损坏的订阅源返回 `ok: false` 和具体原因。
+  RSS 失败不再中断该频道的直播和社区动态探测。
+- `normalize()` 合并同频道账号，只轮询一次，并在标签中保留所有人员名称。
+- YouTube 设置列出实际监控人员，并将兜底字段标注为
+  「默认频道 handle（名单未填时兜底）」。
 
-The bot used to paste up to 900 chars of body text, which on a phone meant scrolling per
-alert. `TelegramBot.sendAlert()` now sends exactly: name, title, cover/post image, link.
+### YouTube 直播预告
 
-* `sendPhoto` with `photo=<item.images[0]>` and an HTML caption (`emoji + person + title`
-  / `原帖|直播间：<url>`), clamped to the 1024-char caption cap (`alertCaption`);
-* **CDN fallback**: `i0.hdslb.com` etc. can reject Telegram's fetcher, so on failure the app
-  downloads the bytes itself (raw response, **no Referer** - the browser-referer request is
-  what 403s) and uploads it via multipart (Node) / `FormData`+`Blob` (WebView);
-* **content sniffing**: only `ff d8` / `89 50` / `47 49` / `WEBP` magic or an `image/*`
-  content-type is uploadable, and size must be 1.2 KB..4.8 MB - an HTML error page or JSON
-  body yields `null` and the alert degrades to a short text message instead of a broken photo;
-* no body excerpt anywhere; the `provider=telegram` forwarder path was compacted the same way;
-* fixed a duplicated settings section number (two groups were both labelled ⑬).
+频道 RSS 不提供完整直播状态。应用会读取播放器元数据，将确认待播的内容显示为
+「直播预告」和预定开播时间，归入开播/下播筛选，不当作正在直播，也不显示长描述。
+判断依据为平台的预约和直播字段，不按标题关键词猜测；
+普通视频、首映视频和已结束的直播录像仍归为视频。
+已经入库且误标为视频的条目，在后续检查取得状态后会原位修正，保留已读和已有收藏标记。
+预约实际开播时更新卡片并正常提醒一次。状态接口受限时会记录原因并重试，
+不把单纯的直播内容标记当作正在直播。
 
-## 4p. Timezone, duplicated header, live latency (v1.6.1)
+## 4o. Telegram 通知缩短为图片和简短文字（v1.6.0）
 
-* **Times were 8h off** because `bilibiliLive` parsed Bilibili's naive Beijing string as
-  UTC (`Date.parse(s.replace(' ','T') + 'Z')`): a 20:37 start became 04:37 next day and the
-  card was tagged 预约中. Added `zoneTime()/cnTime()` in `core/timefmt`, parsed as +08:00, with
-  a clamp so a future-dated skew cannot survive. Verified against three live rooms.
-* **The person's name printed twice** (`小小桃纸哟 · 小小桃纸哟 · 直播 22725947`) because the
-  account label already contains it; `tailFor()` strips the repeated prefix. Measured in-app:
-  `who=["小小桃纸哟·直播 22725947", ...] dupNames=0`.
-* **开播 alerts could lag a whole forced-sync.** `check()` returned `{skipped:'resync'}` for
-  any source under a forced sweep, freezing live rooms; live sources (`kind === 'live'`) are
-  now exempt, and `liveFastLane()` re-polls the room the moment a 动态 announces 开播
-  (20 s cooldown, fire-and-forget). Detection latency is now logged: `（开播 …，检测延迟 N 分）`.
+旧机器人最多粘贴 900 字正文，手机上每条通知都需要滚动。
+`TelegramBot.sendAlert()` 改为发送人员、标题、封面或帖子图片以及链接。
 
-## 4q. The QQ notification echo loop (v1.6.2)
+- 使用 `sendPhoto` 和 `photo=<item.images[0]>`，
+  HTML 说明包含图标、人员、标题及原帖或直播间链接，
+  由 `alertCaption` 限制在 1024 字符内。
+- **CDN 兜底**：部分图片服务器拒绝 Telegram 直接获取。
+  失败后应用自行下载原始字节，不添加 `Referer`，
+  再通过 Node 的 multipart 或 WebView 的 `FormData` + `Blob` 上传。
+- **图片识别**：仅接受 `ff d8`、`89 50`、`47 49`、`WEBP` 特征
+  或 `image/*` 内容类型，大小为 1.2 KB–4.8 MB。
+  HTML 错误页或 JSON 响应不作为图片上传，改用简短文本通知。
+- `provider=telegram` 的转发器也采用紧凑格式，不附长正文摘录。
+- 修复两个设置分组都标为 ⑬ 的重复编号。
 
-"QQ 号是空的，怎么有 qq 消息？" - the rows were the app reading its own notifications back.
-`qq-watch-toast.ps1` selects toast rows by substring `'QQ'`, and this app's desktop
-notification titles are `🐧 QQ 频道 · <person>`, which contain that word - so our own toasts
-were captured, POSTed to the bridge, and stored as fake QQ messages (their bodies were
-literally our label text, e.g. `卡诺娅Kanoa · QQ 频道`).
+## 4p. 时区、重复名称与开播延迟（v1.6.1）
 
-Three layers now stop it: the helpers gained a `$SelfMarkers` exclusion list (and the same
-keywords in `SkipKeywords`); `manager.isSelfEcho()` rejects such text at ingest even for
-someone still running the old script; and `purgeSelfCaptured()` deletes echoes stored by
-earlier versions at startup. Real messages are unaffected (tested). 设置 → ⑧ now also states
-that clipboard/bridge modes intentionally need no QQ number or channel id, and which modes
-do. Helpers remain 100% ASCII and parse cleanly under PowerShell.
+- **时间偏移 8 小时**：旧版将 B站北京时间按 UTC 解析，
+  `Date.parse(s.replace(' ','T') + 'Z')` 会把 20:37 变成次日 04:37，
+  误标为预约中。`core/timefmt` 增加 `zoneTime()` 和 `cnTime()`，
+  按 +08:00 解析，并限制异常未来时间；已对三个直播间验证。
+- **人员名称重复**：账号标签本身已包含名称，
+  `tailFor()` 现在剔除重复前缀。应用内检查得到 `dupNames=0`。
+- **开播提醒被强制同步阻塞**：旧版同步期间对所有来源返回
+  `{skipped:'resync'}`，直播间也停止轮询。
+  现在 `kind === 'live'` 的来源不受此限制；
+  动态宣布开播时，`liveFastLane()` 立即复查直播间，冷却 20 秒，
+  不阻塞当前任务，并记录实际检测延迟。
 
-## 4r. Live cards now state start / end / duration (v1.6.3)
+## 4q. 防止 QQ 通知回声（v1.6.2）
 
-A single bare timestamp on a `live_start` row could not be read as "still streaming" or
-"finished", so every live row now renders a timing line:
+应用自己的通知标题包含「🐧 QQ 频道 · 人员」，
+旧 `qq-watch-toast.ps1` 通过 `QQ` 子串筛选通知，
+因此把应用通知再次发送到桥接服务，形成假 QQ 消息。
 
-```
+修复分三层：
+
+- 辅助脚本增加 `$SelfMarkers` 排除列表，并同步到 `SkipKeywords`。
+- `manager.isSelfEcho()` 在入库时拒绝回声，即使用户仍运行旧脚本也生效。
+- 启动时通过 `purgeSelfCaptured()` 清理旧版本保存的回声。
+
+真实消息不受影响。QQ 设置也说明剪贴板和桥接模式不要求 QQ 号或频道 ID，
+并列出其他模式的配置要求。辅助脚本保持 ASCII，可由 PowerShell 正常解析。
+
+## 4r. 直播卡片显示开播、结束与时长（v1.6.3）
+
+直播条目不再只显示单个时间戳，而是提供明确状态：
+
+```text
 🕒 开播 11月28日 18:29 · 正在进行 · 已播 2 小时 59 分
 🕒 开播 11月28日 20:30 · 结束 11月28日 22:30 · 时长 2 小时 0 分
 ```
 
-* `bilibiliLive` stamps `startTs` from the platform's own `live_time` (+08:00), plus
-  `endTs`/`durationMin` on `live_end`; `missevan` uses `open_time`/`close_time`;
-  YouTube has no platform start stamp, so `startSource: 'observed'` prints
-  `（首次检测到）` instead of implying we know the real start.
-* Two metrics are kept apart, because conflating them blamed the app for its own downtime:
-  `runningMin` = how long the stream had been live when we noticed, `pollDelayMin` = gap
-  since the previous poll. The log prints both.
-* The live board shows `🕒 开播 …` and `上次结束 …` (from `snapshot.lastStart/lastEnd`).
-* Telegram captions include 开播 / 结束 / 时长 so a phone notification read an hour later
-  cannot be mistaken for an ongoing stream.
-* `rel()` no longer calls anything 1 minute future a `预约中` reservation: >1 day = 预约中,
-  a few hours = 即将开始. The duplicated `·` separator in the card header moved to CSS.
+- `bilibiliLive` 从平台 `live_time`（+08:00）写入 `startTs`，
+  下播条目写入 `endTs` 和 `durationMin`；
+  猫耳使用 `open_time`、`close_time`。
+  YouTube 无平台开播时间时使用 `startSource: 'observed'`，
+  显示「首次检测到」，不冒充真实开播时间。
+- 区分 `runningMin` 与 `pollDelayMin`：
+  前者为发现时已直播多久，后者为距上次轮询的间隔，日志分别显示。
+- 直播看板显示开播和上次结束时间，来自 `snapshot.lastStart/lastEnd`。
+- Telegram 说明包含开播、结束和时长，避免延后查看通知时误判仍在直播。
+- `rel()` 不再把略晚于当前的时间一律标为预约：
+  超过一天显示预约中，未来几小时显示即将开始。
+  卡片标题的重复 `·` 分隔符交由 CSS 处理。
 
-## 4s. Release targets are Windows + Android (v1.6.4)
+## 4s. 发布平台限定为 Windows 和 Android（v1.6.4）
 
-Historical release notes: the builder and staging instructions above supersede
-the original commands and external delivery-folder layout described below.
+**以下为历史发布记录。当前构建和产物汇总方式以第 1 节为准，
+已取代原命令及项目外的发布目录布局。**
 
-Per the user's audience, Linux and macOS packaging is gone: `build.linux`/`build.mac` were
-removed from package.json, `dist:linux`/`dist:mac` scripts deleted, and `npm run dist` is now
-`electron-builder --win portable zip --x64`. New scripts: `release:win`, `release:android`,
-`release` (tests first), and `stage` → `scripts/stage-artifacts.js`, which copies builder
-output into `app-builds/`, signs the release APK, and **fails an audit** if any
-`.AppImage`/`.deb`/`.dmg` appears or if the current version's exe/zip/apk are missing
-(`node scripts/stage-artifacts.js --check`, enforced by `test/packaging.test.js`).
+根据目标用户平台，删除 `build.linux`、`build.mac`、
+`dist:linux` 和 `dist:mac`。当时 `npm run dist` 使用
+`electron-builder --win portable zip --x64`，增加了
+`release:win`、`release:android`、先测试再发布的 `release`，
+以及 `stage` → `scripts/stage-artifacts.js`。
+当时脚本向 `app-builds/` 复制产物并签名 APK；
+发现 `.AppImage`、`.deb`、`.dmg` 或缺少当前版本产物时审计失败。
 
-Two real bugs surfaced while writing it, both mine, both caught by verification rather than
-assumption: the first draft deleted already-shipped artifacts whose build sources were absent
-(now it only replaces a file whose new source actually exists), and its stale-version regex
-`^yachan-watch-([0-9][^-]*)` captured `1.6.4.apk` as the version, so the script deleted the
-APK it had just signed - the version match is now `\d+\.\d+\.\d+` and every copied or
-signed file is stat-verified afterwards. This saves ~103 MB and one full build per release.
+早期验证发现两个问题：
 
-## 4t. Stream-end notifications (v1.6.5)
+- 没有新源文件时仍删除已发布产物，后来改为仅在有新源文件时替换。
+- 版本正则 `^yachan-watch-([0-9][^-]*)` 将 `1.6.4.apk` 误当版本，
+  删除了刚签名的 APK。后来改用 `\d+\.\d+\.\d+`，
+  并在复制或签名后检查文件状态，避免每次重新构建约 103 MB 产物。
 
-Start and end shared one switch, one sound and one urgency, and the end time was often just
-"when the app happened to look again". Now:
+## 4t. 下播通知独立控制（v1.6.5）
 
-* `notifyOnLiveStart` / `notifyOnLiveEnd` split out of `notifyOnLive`; `liveEndSilent`
-  (default on) delivers an end quietly and `liveEndQuietHours` (default on) defers it through
-  quiet hours, while 开播 stays critical and always breaks through;
-* adapters record `lastSeenLiveAt`, so `live_end` carries `endTs` bounded by the last real
-  sighting plus `endApprox`/`endUnknown`; `liveEndLine()` words it honestly
-  `（11/28 21:00 开播，最后确认直播中 22:35，实际结束时间未监测到）` instead of inflating the session;
-* the same formatter is reused by the desktop popup, the feed card and the Telegram caption —
-  the card previously re-implemented the wording and dropped the approximate case, which a
-  QA probe caught; `src/renderer/timefmt.js` now mirrors `liveEndLine` for the classic-script
-  renderer, and a test forbids re-introducing a second implementation;
-* `liveBoard()` gained the previous session (`lastStart`/`lastEnd`) and now includes MissEvan
-  rooms, so the board cannot keep showing LIVE after a stream ended.
+开播和下播原先共用开关、提示音及紧急程度，
+结束时间也经常只是应用再次检查的时刻。调整如下：
 
-`scripts/verify-live-end.js` walks adapter → accept → policy → Telegram gate, including the
-app-was-asleep scenario. `scripts/seed-end-scenarios.js` seeds a profile for screenshots.
+- 从 `notifyOnLive` 拆分出 `notifyOnLiveStart` 和 `notifyOnLiveEnd`。
+  `liveEndSilent` 默认开启，下播静默发送；
+  `liveEndQuietHours` 默认开启，下播遵循免打扰时段；
+  开播仍作为紧急事件处理。
+- 适配器记录 `lastSeenLiveAt`，下播条目的 `endTs`
+  参考最后实际确认的直播时间，并附 `endApprox` 或 `endUnknown`。
+  `liveEndLine()` 明确显示最后确认时间及实际结束时间未监测到，
+  避免夸大直播时长。
+- 桌面弹窗、信息流卡片和 Telegram 共用时间文案。
+  `src/renderer/timefmt.js` 为传统脚本渲染器提供对应实现，
+  测试防止再次引入重复逻辑。
+- `liveBoard()` 增加上一场 `lastStart/lastEnd`，并支持猫耳直播间，
+  防止下播后仍显示直播中。
 
-## 4y. X history was gated on the poll strategy (v1.6.10)
+`scripts/verify-live-end.js` 验证适配器、入库、通知策略和 Telegram 发送条件，
+包含应用休眠场景。`scripts/seed-end-scenarios.js` 可生成截图验证资料。
 
-The v1.6.9 run report read `X: 抓取 29 · 新增 12 · 翻页 1 · ✗ 未到窗口起点 · 当前策略 browser
-不支持向更早翻页` **while 设置 → ④ said 「✓ 已抓到 X 会话 Cookie」** - i.e. a capable strategy
-existed and was refused. My own v1.6.7 fix caused it: `check()` stores the winning strategy in
-`state.strategy` so the sidebar can label the pass, and `loadOlder()` treated that field as a
-*configuration* for paging, so `browser` (a head-page strategy with no cursor) blocked backfill
-entirely. A 60-day sync therefore archived exactly one rendered screenful.
+## 4y. X 历史加载不再受本轮抓取策略限制（v1.6.10）
 
-* `loadOlder()` chooses a cursor-capable mode itself: cookies → `graphql`, bearer → `api`, and
-  only if neither exists does it return the unsupported message (which is then true).
-* `ensureRestId()` was extracted, because history can now run before any GraphQL poll and
-  `vars.userId` was previously filled from a field only the poll set.
-* `graphqlPageItems()` replaced the history branch's private walker, which still expected
-  `content.tweet` / `content.itemContent.tweet` and silently parsed **0 tweets** from the payload
-  the poll parsed correctly - the reason paging looked "unsupported" even where a cursor existed.
-  Deduplicating the two walkers removed 33 lines and is covered by tests asserting the same
-  payload yields items through both entry points.
-* Coverage semantics: an exhausted timeline (`hasMore:false`) now counts as covered with the note
-  「已到该账号最早内容（翻到 …），近 N 天窗口已完整覆盖」. Claiming ✗ 未到窗口起点 for an account
-  whose history we walked to its end was blaming the app for the account being quiet; a walk that
-  stops because pages remain still reports ✗ plus the date reached (regression test for each).
+v1.6.9 的同步报告显示浏览器策略不支持向更早翻页，
+但设置中已取得 X 会话 Cookie。问题来自旧修复：
+`check()` 保存本轮成功策略到 `state.strategy` 供界面显示，
+`loadOlder()` 却将其当作分页配置，导致无游标的浏览器首页策略阻止历史加载。
+60 天同步因此只保存一屏内容。
 
-`scripts/verify-x-resync-depth.js` runs the reported scenario end-to-end (browser returns 12
-recent tweets, GraphQL serves two older pages): `抓取 16 / 新增 16 / 翻页 2 / ✓`, request sequence
-`restId → tweets:page1 → tweets:page2`, archive ages `0…55` days. 272 offline tests.
+- `loadOlder()` 独立选择可分页策略：有 Cookie 使用 `graphql`，
+  有 Bearer 令牌使用 `api`，均没有时才说明不支持。
+- 提取 `ensureRestId()`，保证历史加载在首次 GraphQL 轮询之前也能取得
+  `vars.userId`。
+- 用 `graphqlPageItems()` 替换历史分支的旧遍历器。
+  旧代码只识别 `content.tweet` 或 `content.itemContent.tweet`，
+  对轮询能够解析的响应却得到零条。
+  合并两套遍历器减少 33 行，并测试同一响应能通过两个入口解析。
+- `hasMore:false` 表示已到最早内容，算作窗口覆盖完成，
+  同时显示实际翻到日期。仍有页面而提前停止时，
+  保持未覆盖状态并说明到达位置。
 
-## 4x. The transient resync window was a lie (v1.6.9)
+`scripts/verify-x-resync-depth.js` 演练浏览器返回 12 条近期推文、
+GraphQL 提供两页旧内容的场景：
+抓取 16、新增 16、翻页 2、覆盖完成；
+请求顺序为 `restId → tweets:page1 → tweets:page2`，
+归档年龄覆盖 0–55 天。该版本记录了 272 项离线测试。
 
-The user's screenshot was internally contradictory: header `强制同步结果 · 近 60 天`, row
-`X: 抓取 0 / 窗口外 26 / 新增 0`, yet the feed displayed X posts dated 10/31 and 10/30. All
-three were consistent with one bug: `_resyncAccount` derived its floor from the run's
-`days`, but the write filter `_window(list)` re-read `settings.general.backfillDays` (7).
-So a 60-day sweep paged 60 days deep and then discarded everything between day 8 and day 60
-as 窗口外 - any run wider than the saved setting silently could not backfill.
+## 4x. 临时同步窗口使用本次输入值（v1.6.9）
 
-* `_window(list, runDays)` takes the run's day count (clamped 1-365) and both resync call
-  sites pass `days`; the saved setting stays the default for ordinary polling.
-* `fetched` now counts everything the adapter returned, with `outside` as the dropped subset
-  - the old disjoint counters produced the impossible `抓取 0 · 窗口外 26`.
-* `covered` requires `fetched > 0`: an account that answered nothing had proven nothing, but
-  used to print `✓ 已覆盖`. When the sweep stops short, the reason column names the depth
-  reached (`已回到 2026年11月1日，仍未到 60 天前的窗口起点`) instead of a bare cross.
-* The button label reads the run value (`rsRunDays()`), not the saved setting, and re-renders
-  as the number box is edited, so the number clicked matches the number reported.
-* `scripts/verify-resync-window.js` proves it: backfillDays=7, run=60, 26 tweets aged 3-28
-  days -> 抓取 26 / 新增 26 / 窗口外 0 and all 26 archived (old code: 0 / 0 / 26).
+旧版显示近 60 天同步，但抓取为零、窗口外 26 条，
+信息流却已有 10/31、10/30 的 X 动态。
+原因是 `_resyncAccount` 按本次 `days` 计算起点，
+写入过滤器 `_window(list)` 却重新读取默认 7 天配置，
+将第 8–60 天内容全部丢弃。
 
-The two 10/31 and 10/30 rows in their feed were **not** stale-dated garbage: they are
-correctly-timestamped history archived by an earlier wider sync. Resync only adds and
-refreshes; it never deletes older rows, which is deliberate (deleted history cannot be
-re-fetched once the platform stops serving it). Narrowing a sync window is not a way to
-filter the list - the feed's own time range control is. 266 offline tests.
+- `_window(list, runDays)` 接收本次天数，限制为 1–365，
+  两处同步调用均传入 `days`；保存的设置仍是普通轮询默认值。
+- `fetched` 统计适配器返回的所有内容，`outside` 是被丢弃的子集，
+  不再出现抓取零条但窗口外 26 条的矛盾计数。
+- `covered` 要求 `fetched > 0`；无返回内容不再冒充已覆盖。
+  提前停止时说明实际到达日期，而不是只显示叉号。
+- 按钮标签读取 `rsRunDays()`，输入框变化时同步更新，
+  确保点击的天数与报告一致。
+- `scripts/verify-resync-window.js` 使用默认 7 天、本次 60 天，
+  返回年龄 3–28 天的 26 条推文，验证全部入库且窗口外为零。
 
-## 4w. Telegram shows the cover, not a url (v1.6.8)
+原有 10/31 和 10/30 条目来自之前更宽的同步，时间正确。
+强制同步只新增和刷新，不删除更早历史。
+缩小同步天数不是列表筛选方式，应使用信息流的时间范围控件。
+该版本记录了 266 项离线测试。
 
-Two user questions, both real defects:
+## 4w. Telegram 直接显示封面，而不是图片地址（v1.6.8）
 
-* **Link previews never appeared.** `forward.telegramNoPreview` defaulted to `true` and had
-  **no control anywhere in the UI**, so previews were permanently off and unfixable. The key
-  is now `telegramPreview` / `telegramPhoto` (positive, both rendered as checkboxes in
-  设置 → 转发), `telegramNoPreview` stays as a legacy alias so existing configs keep their
-  intent, and the page link is emitted bare on its own line instead of `链接：<url>` because
-  the prefix is what Telegram's preview matcher dislikes.
-* **"Can the image be displayed directly, not an image link?"** Yes. The forward path only
-  knew `sendMessage`, so it printed `封面：https://i0.hdslb.com/…jpg` as text. `mirror()`
-  forwards whole items, so the forwarder now reuses `alertCaption()` and sends a ladder:
-  `sendPhoto(photo=url)` -> on refusal, `fetchBytes()` + multipart `sendPhoto(photo=bytes)`
-  for CDNs that block Telegram's fetcher -> on total failure, `sendMessage` with preview on.
-  `send()` walks that ladder, and treats a 200 whose body contains `"ok":false` as a failure
-  (Telegram does answer that way), which previously logged 已推送到手机 for an undelivered alert.
+修复两个问题：
 
-Structurally the bigger find: `main.js` skipped the bot path whenever
-`forward.provider === 'telegram'`, so **the v1.6.6 card never reached users on the forward
-channel** - they kept getting the old `⏹ B站直播结束 / 链接：…` text. Both senders now share
-one caption builder, so there is one format again.
+- **链接预览始终关闭**：`forward.telegramNoPreview` 默认 `true`，
+  界面却没有控制项。现在使用正向开关 `telegramPreview` 和 `telegramPhoto`，
+  在转发设置中显示；旧键仍作为兼容别名保留。
+  页面链接独占一行，不再添加影响预览识别的前缀。
+- **封面只显示地址**：旧转发器仅支持 `sendMessage`。
+  `mirror()` 现在转发完整条目，共用 `alertCaption()`，
+  依次尝试 `sendPhoto(photo=url)`、下载字节后 multipart 上传，
+  全部失败才使用开启预览的文本消息。
+  HTTP 200 但正文为 `"ok":false` 也算失败，不再误报发送成功。
 
-Two contracts I had to read instead of guess: `multipartBody(fields, file)` returns
-`{boundary, body}` (not `headers`) and takes `{field, name, type, buffer}`; and byte
-sniffing must window `new Uint8Array(buf.buffer, buf.byteOffset, n)` - `buf.buffer ?? buf`
-reads a pooled ArrayBuffer's unrelated head bytes, which made a valid JPEG fail the image
-check in both `telegram.js` and the new forwarder path.
+`main.js` 曾在 `forward.provider === 'telegram'` 时跳过机器人路径，
+导致转发通道无法收到 v1.6.6 卡片。两条发送路径现在共用说明生成器。
 
-`latestImage()`/`sampleAlert()` feed 发送测试消息 with a real archived item (image included)
-instead of a hard-coded text-only sample, so the button now tests the photo path it claims
-to test. Note the platform limit: a Telegram *photo* message carries no separate site-preview
-card, so inline image and preview card are two different messages by design. 262 offline tests.
+同时修正两个接口使用错误：
+`multipartBody(fields, file)` 返回 `{boundary, body}`，
+文件参数为 `{field, name, type, buffer}`；
+字节检测必须使用 `new Uint8Array(buf.buffer, buf.byteOffset, n)`，
+避免读取缓冲池中不属于当前图片的数据。
 
-## 4v. Channel mix-ups and X staleness (v1.6.7)
+`latestImage()` 和 `sampleAlert()` 使用含图片的真实归档条目测试发送，
+不再用固定纯文本样例。Telegram 图片消息不会另附独立站点预览卡，
+图片与预览卡是不同消息类型。该版本记录了 262 项离线测试。
 
-Two reports, one root cause each:
+## 4v. 修复频道混淆与 X 旧内容误判（v1.6.7）
 
-* **One person's video appeared under every other talent.** Not the live board - the
-  YouTube feed. `acctTarget()` read `(ctx.state.channelId)` **before** `account.channelId`,
-  and an older build had written the first resolved `UC…` into *every* account's state, so
-  each talent kept serving the same channel (different view counts per row are the
-  separate copies of one fetch). Account identity now wins: a cache that disagrees with the
-  account id - or with the handle it was resolved for (`state.channelHandle`) - is dropped,
-  re-resolved and logged (`丢弃过期的频道缓存`). Handle-only accounts get a one-time
-  handle -> id verification per handle (`state.channelChecked`), which is wrapped in
-  try/catch so a failed verification cannot stop polling. Ids that are not `UC`+22 are
-  treated as paste damage and re-derived from the handle. Rows already polluted in the
-  store are cleaned at boot by `dedupeCrossChannel()`, which keeps the copy whose account
-  really owns the channel (`_talentOwns`) instead of "keep the first", and deliberately skips
-  `qq`/`missevan` where identical ids across accounts are legitimate. `warnSharedChannels()`
-  tells the user when two talents were given the same uid/channel.
-* **X said 0 条 while the embedded browser showed fresh posts.** The `ORDER.auto` comment
-  claimed browser-first but the array was `['api','graphql','browser',…]`, and the loop
-  returned on the *first non-empty* result - so a GraphQL answer of 25 months-old tweets
-  counted as success and the logged-in browser never ran. Order is now
-  `['browser','graphql','api','syndication','rss']`, and a result whose newest tweet is
-  outside the window no longer short-circuits: it is collected in `staleResults`, the chain
-  continues, and if nothing is recent the alert says `N 条推文 · graphql · 最新仅到 <date>`
-  with `staleOnly: true` instead of pretending there was nothing to fetch. 设置 → ④ now
-  offers `browser（只用内置浏览器）` for users who do not want any API call at all.
+两个反馈对应不同原因：
 
-Three existing fixtures had to be corrected while doing this: they used stub ids like
-`UCx`/`UCxxxx` that a real channel id can never match, which is exactly what the new
-validity guard rejects - and writing realistic ids is the right fix, not loosening the
-guard. `ctx.days` (not a new setting) is the staleness horizon. 254 offline tests.
+- **一位人员的视频出现在所有人员名下**：
+  `acctTarget()` 优先读取旧 `ctx.state.channelId`，
+  而不是 `account.channelId`，错误缓存导致所有人员访问同一频道。
+  现在账号身份优先；缓存与账号 ID 或 `state.channelHandle` 不符时清理并重新解析。
+  仅账号名配置会进行一次账号名到 ID 的验证，记录在 `state.channelChecked`，
+  验证失败不阻断轮询。无效的 `UC` 加 22 位字符 ID 会重新从账号名解析。
+  启动时 `dedupeCrossChannel()` 按 `_talentOwns` 保留真正所属人员的副本，
+  跳过允许跨账号相同 ID 的 QQ 和猫耳。
+  `warnSharedChannels()` 提示多位人员共用同一 UID 或频道。
+- **内置浏览器有新内容，X 却显示零条**：
+  自动策略顺序原为 `['api','graphql','browser',…]`，
+  首个非空 GraphQL 旧内容结果阻止浏览器运行。
+  现在使用 `['browser','graphql','api','syndication','rss']`；
+  最新内容仍在窗口外的结果放入 `staleResults`，继续尝试后续策略。
+  全部过旧时显示数量、策略和最新日期，并设置 `staleOnly: true`，
+  不再假装未抓到内容。设置中提供仅使用内置浏览器的 `browser` 模式。
 
-## 4u. Telegram alerts became cards (v1.6.6)
+三个测试样例使用不真实的 `UCx`、`UCxxxx` ID，
+现已改成有效形状，而不是放宽校验。
+旧内容判定使用 `ctx.days`，没有新增配置。
+该版本记录了 254 项离线测试。
 
-"通知里没名字，不知道是谁" was real: `sendAlert` received emoji + title + body, and the
-title adapters set is generically `🔴 B站开播了！`, so the person lived only in a field the
-caption ignored. The caption is now a structured card, always in this order:
+## 4u. Telegram 通知采用结构化卡片（v1.6.6）
 
-```
+旧通知只有图标、通用标题和正文，忽略人员字段，
+用户无法判断是谁开播。卡片现在按固定顺序显示：
+
+```text
 ⏹ 已下播  <b>棠果Anthea</b>
 B站 · 房间 1764823434
 泥嚎！陪我聊天——小果暂时跟各位说再见了！
@@ -832,103 +885,98 @@ B站 · 房间 1764823434
 https://live.bilibili.com/1764823434
 ```
 
-* line 1 is always `event + bold person`; the name falls back through account label →
-  author → room id from the URL → place label, so a nameless alert is structurally
-  impossible (tested with `{}` and blank inputs);
-* `eventLabel`/`placeLabel` phrase the platform line (`B站 · 房间 x`, `YouTube · @h`,
-  `X · @h`, `猫耳FM · 房间 x`), and generic adapter titles are dropped in favour of the
-  real stream/post text;
-* 直播结束 always shows a duration - computed from the stamps when the adapter did not
-  supply `durationMin`;
-* live `live_end` items now carry a cover: adapters cache `lastCover`/`liveCover`/`lastThumb`
-  while streaming, because Bilibili stops returning `user_cover` after the stream ends and
-  the alert would otherwise degrade to a text-only message;
-* body text is capped (140 chars per line, whole caption trimmed by dropping the least
-  important line rather than truncating the name), reversing the earlier "no body at all"
-  rule that had made cards content-free.
+- 第一行始终为事件及加粗人员名；
+  名称依次从账号标签、作者、链接房间号、地点标签取得，
+  空对象和空输入也有测试覆盖。
+- `eventLabel` 和 `placeLabel` 生成平台与地点说明，
+  使用实际直播或帖子文本替代通用标题。
+- 下播始终显示时长；适配器未提供 `durationMin` 时按时间戳计算。
+- 直播过程中缓存 `lastCover`、`liveCover` 或 `lastThumb`，
+  保证下播后平台不再返回封面时仍可发送图片。
+- 每行正文最多 140 字符，超长卡片优先删除次要行，
+  不截断人员名，调整了之前完全不显示正文的规则。
 
-Two self-inflicted bugs were caught by verification while doing this, both worth recording:
-`alertCaption` had been defined **twice** (the later, older definition silently shadowed the
-new card code, so my first "fixed" outputs were actually the old text), and a caller-side
-`kind` omission plus a regex requiring a trailing `！` made inferred events wrong. Both are
-now covered by tests (`a live card that forgets kind…`, `card content is bounded…`).
+验证发现 `alertCaption` 曾重复定义，旧定义覆盖新卡片逻辑；
+调用方漏传 `kind`，以及要求标题末尾有 `！` 的正则，也曾导致事件误判。
+相关情况均已加入回归测试。
 
-## 5. Layout
+## 5. 目录结构
 
-```
-src/core/       config · store (atomic JSON) · item model · scheduler+dedupe (manager)
-                notifyRules (pure policy) · util (fetch/xml/text) · wbi (Bilibili signing)
-                history.js (backfill window maths + JP/CN/EN relative-date parsing)
-src/adapters/   twitter · bilibiliDynamic · bilibiliLive · youtube · qqChannel
-src/main/       main (window/tray/IPC) · browserSession (hidden Chromium per site)
-                qqBridge (127.0.0.1 push server) · notifier (OS popup)
-                mobileServer (token-protected read-only phone page over LAN)
-src/core/notifyRules.js  quiet hours / keyword escalation / burst coalescing (pure)
-src/core/forwarders.js   ntfy · telegram · pushover · webhook outbound alerts
-src/preload/    contextBridge (no node in the page)
-src/renderer/   index.html · styles.css · app.js · demo.js
-scripts/        probe · headless · qq-example-push · serve-preview
-test/*.test.js 150 offline tests (fixtures, no network)
-scripts/ui-qa.js      in-renderer smoke test, driven by main.js under YW_QA=1
+```text
+src/core/       配置、原子 JSON 存储、条目模型、调度与去重
+                notifyRules：通知策略；util：请求/XML/文本；wbi：B站签名
+                history.js：回溯窗口及日文、中文、英文相对日期解析
+src/adapters/   twitter、bilibiliDynamic、bilibiliLive、youtube、qqChannel
+src/main/       main：窗口/托盘/IPC；browserSession：各站点的隐藏浏览器
+                qqBridge：本地推送服务；notifier：系统通知
+                mobileServer：带令牌保护的局域网只读手机页面
+src/core/notifyRules.js  免打扰、关键词升级、批量通知合并
+src/core/forwarders.js   ntfy、Telegram、Pushover、Webhook 通知转发
+src/preload/    contextBridge，网页不开放 Node 接口
+src/renderer/   index.html、styles.css、app.js、demo.js
+scripts/        探测、无界面运行、QQ 示例推送、网页预览
+test/*.test.js 自动化测试
+scripts/ui-qa.js  YW_QA=1 时由 main.js 驱动的界面冒烟测试
 ```
 
-Adapters are Electron-free (`check(ctx)` → `{items, ok, detail, hint}`), so the
-same engine runs in the CLI. Each adapter is a small state machine: cursors and
-live-session flags persist in `state.json`, item ids are de-duplicated forever
-(or until 清空).
+适配器不依赖 Electron，`check(ctx)` 返回 `{items, ok, detail, hint}`，
+同一引擎可在命令行运行。游标和直播状态保存在 `state.json`，
+条目 ID 持续去重，直到用户清空记录。
 
-## 6. Troubleshooting
+## 6. 故障排查
 
-| Symptom | Meaning | Fix |
+| 现象 | 原因 | 处理 |
 | --- | --- | --- |
-| `HTTP 412` / `-352` Bilibili | risk control on this IP (datacenter/VPN/proxy) | login via built-in browser, or paste cookies; keep polling from a home IP |
-| `HTTP 429` X | anonymous embed limit | bearer token / cookie / browser session; the app backs off automatically |
-| YouTube only reports videos, never "LIVE" | YouTube bot-gating of the player endpoint on that IP | the RSS path still announces a stream start as a new item; run on a residential IP for the `live_stream`/innertube probe |
-| QQ `EADDRINUSE` | another instance holds 8789 | 设置 → change `bridgePort` (the panel reports the real listener state) |
-| Nothing but 未检查 | source disabled | 设置 → enable that source |
-| No desktop popups | Linux without a notification daemon / macOS permission | in-app toasts + sound still fire; grant notifications in System Settings, or use 诊断 |
+| B站 `HTTP 412` / `-352` | 当前 IP 触发风控，常见于机房、VPN 或代理 | 用内置浏览器登录或粘贴 Cookie，尽量使用家庭网络 |
+| X `HTTP 429` | 匿名嵌入接口限流 | 配置 Bearer 令牌、Cookie 或浏览器会话，应用会自动退避 |
+| YouTube 只有视频，没有直播状态 | 当前 IP 的播放器接口受到机器人检查 | RSS 仍可发现新直播条目；直播探测建议使用家庭网络 |
+| QQ `EADDRINUSE` | 端口 8789 已被其他实例占用 | 在设置中调整 `bridgePort`，面板会显示实际监听状态 |
+| 始终显示未检查 | 来源被停用 | 在设置中启用对应来源 |
+| 没有桌面弹窗 | Linux 缺少通知服务，或 macOS 未授权通知 | 应用内提示和声音仍可使用；在系统设置中授权通知，并查看诊断 |
 
-Data lives in `<appData>/yachan-watch/` (or `$PWD` when `YW_DIR` is set):
-`settings.json`, `items.json`, `state.json`. 设置 → 数据 exports everything as JSON.
+数据保存在 `<appData>/yachan-watch/`，设置 `YW_DIR` 时使用指定目录：
+`settings.json`、`items.json` 和 `state.json`。
+「设置 → 数据」可将全部数据导出为 JSON。
 
-## Verified in this build
+## 构建验证记录
 
-`npm test` (272 offline tests: WBI signing, X's four response shapes, Bilibili
-dynamic/live parsers, YouTube live state machine, store atomicity, QQ bridge,
-notification policy, manager dedupe/silence rules) plus live runs:
+历史构建记录包含 272 项离线测试，覆盖 WBI 签名、X 的四种响应形状、
+B站动态和直播解析、YouTube 直播状态机、存储原子性、QQ 桥接、
+通知策略、管理器去重及静默规则，并包含以下接口和界面验证：
 
-| check | result |
+| 检查 | 结果 |
 | --- | --- |
-| backfill (real network) | 一次点击 YouTube 拿到 **+30 条历史视频（覆盖至 2022-11-28）**，状态栏「已载入更早内容：+30 条」；B站动态在此 IP 返回 412 并按账号显示原因；QQ 桥模式明确回复「只收实时消息」 |
-| QQ 本机抓取 | 剪贴板行按你的真实群名（Ya酱笑声护理协会 / 卡诺娅储备军大本营）正确归属；URL/密码/不相关群被过滤；未匹配群名进入待归属并可一键归属（有测试覆盖） |
-| B站 自动补全 | `688053738 → 房间 22529843 /「卡诺娅Kanoa」`、`25760587 → UID 1377545740 /「やーちゃん_Ya酱」`（真实接口实测） |
-| 布局/滚动 | 旧版实测 115%→溢出 84px、150%→358px 且无可滚祖先；新版 100–170% 全部 overflowPx=0、bodyScrollable=0，跳转 chips 与键盘滚动均可用（`test/layout.test.js`） |
-| 日期修复 | 动态 id 不再被当成时间戳（原来会出现 1998 年）；未知时间显式标注「时间未知」而不是伪造 |
-| MissEvan / 猫耳FM | `user_id=9` 实测抓到剧集「百炼成神」，`newest:"04"` → 文案「更新至 04 集」；Ya酱 `37680929` 合法返回空列表 → 提示登录而不是报错误配置；三个 feed 的 `page_size`/`page` 参数已核对 |
-| 排序 & 窗口 | 探针日志 `[youtube] 丢弃 7 条早于 7 天窗口的内容`，信息流仅剩 11-26→11-21 且严格倒序；UI 侧对 6 个标签页逐一断言 `sorted_desc=true` |
-| 日期修复 | 猫耳剧集行无日期 → `时间未知` + `≈`；YouTube 粗粒度「N 年前」→ `tsApprox`，不再伪装成精确时刻 |
-| `npm run probe` (real network, 2 talents) | live board lists **both** rooms (`やーちゃん 25760587`, `卡诺娅Kanoa 22529843` → live title 「天命人酸败修仙大乱斗！」) · YouTube ok (RSS + live probes) · Bilibili 动态 / X report 412 / 429 **with the fix hint** on restricted IPs |
-| QQ bridge | `npm run qq:test` → item lands in the feed, `live_start` alert fires, persists to `items.json`. Pushes with `{"account":"kanoa"}` (or the `X-Account` header) land on 卡诺娅's row; no hint falls back to the first talent |
-| Electron boot under Xvfb | window + tray + all four tabs render, CJK fonts fine |
-| 验证身份 against live Bilibili | `✓ やーちゃん_Ya酱 · 房间归属一致`, `✓ 卡诺娅Kanoa · 房间归属一致` (83,390 followers, room 22529843 → uid 688053738) |
-| hidden browser session | loads and scrapes `live.bilibili.com/25760587`, returns the room title |
-| UI smoke (IPC) | settings round-trip, search filter, pause toggle, diag rows + per-account subrows, live cards, 9 settings groups, watch-list verify button |
-| 排序 / 窗口 | 真机探针：`[youtube] 丢弃 7 条早于 7 天窗口的内容`，信息流只剩 11-26→11-21 严格倒序；UI 断言 6 个标签页 `sorted_desc=true` |
-| watch-list paste | links/bare ids mixed text → correct UID/room/handles; re-paste merges instead of duplicating |
-| WebView portability (`npm run web:check`) | `require`/`process`/`Buffer`/`module` all undefined; 5 monitors ran; 13 cards at 420×860; add-talent persisted; ntfy forward 200; reload restored items/talents/settings |
-| phone path (local rehearsal) | `npm run phone:demo`: QQ push → `live_start` → webhook body `{event:'live_start',talent:'kanoa',urgent:true}` received by the mock phone; read-only page 200 + 401 without token |
-| phone path (real ntfy.sh) | publish `200`; polled message: title `🔴 开播 · 卡诺娅Kanoa`, `priority 4`, `tags ["rotating_light"]`, `click`=room URL |
-| phone page at 410×860 | header LIVE pill, both talents, no horizontal clipping or overlap |
+| 历史回溯（真实网络） | YouTube 单次增加 30 条历史视频，覆盖到 2022-11-28；B站受限 IP 返回 412 并按账号说明原因；QQ 桥明确说明只接收实时消息 |
+| QQ 本机抓取 | 剪贴板按实际群名归属，过滤 URL、密码和无关群；未匹配群进入待归属，相关逻辑有测试覆盖 |
+| B站自动补全 | `688053738 → 房间 22529843 / 卡诺娅Kanoa`；`25760587 → UID 1377545740 / やーちゃん_Ya酱` |
+| 布局与滚动 | 旧版 115% 溢出 84px、150% 溢出 358px；修复后 100%–170% 的 `overflowPx=0`、`bodyScrollable=0`，跳转栏和键盘滚动可用 |
+| 日期解析 | 动态 ID 不再误作时间戳；未知时间明确标注，不伪造日期 |
+| 猫耳FM | `user_id=9` 取得「百炼成神」，`newest:"04"` 显示更新至 04 集；Ya酱主页为空时提示登录；核对三个信息流的分页参数 |
+| 排序与窗口 | 过滤窗口外内容，信息流按时间倒序；对 6 个标签页验证 `sorted_desc=true` |
+| 近似日期 | 猫耳无日期条目显示时间未知；YouTube 粗粒度日期标记 `tsApprox`，不伪装精确时间 |
+| `npm run probe`（真实网络，两位人员） | 看板列出两个直播间；YouTube RSS 和直播探测正常；受限 IP 上的 B站/X 错误附处理建议 |
+| QQ 本地桥 | 示例推送进入信息流并保存到 `items.json`；开播提醒触发；`{"account":"kanoa"}` 或 `X-Account` 正确指定归属，无指定时回退首位人员 |
+| Electron 在 Xvfb 中启动 | 窗口、托盘及四个标签页显示正常，中日韩字体可用 |
+| B站身份验证 | 两位人员房间归属一致；直播间 `22529843` 对应 UID `688053738` |
+| 隐藏浏览器会话 | 加载并读取 `live.bilibili.com/25760587`，返回直播标题 |
+| 界面冒烟测试（IPC） | 验证设置保存读取、搜索、暂停、诊断子行、直播卡片、设置分组及名单验证按钮 |
+| 名单粘贴 | 混合链接、纯 ID 和文字能正确解析；再次粘贴合并，不新增重复项 |
+| WebView 兼容性（`npm run web:check`） | `require/process/Buffer/module` 均不可用；监控运行，420×860 页面显示卡片，新增人员和转发配置保存，刷新后数据恢复 |
+| 手机链路（本地演练） | QQ 推送触发 `live_start`，模拟手机收到 Webhook；只读页面带令牌返回 200，无令牌返回 401 |
+| 手机链路（真实 ntfy.sh） | 发布返回 200，通知含开播标题、优先级 4、标签及直播间点击链接 |
+| 手机页面（410×860） | 显示直播状态和两位人员，无横向裁剪或重叠 |
 
-Dev flags (env-gated, no effect in normal use): `YW_DIR`, `YW_WAIT`,
-`YW_SHOT=feed=/tmp/a.png,live=/tmp/b.png,…` (capture tabs), `YW_QA=1` (drive the UI
-through IPC and print the result), `YW_BROWSER_TEST=1` (probe the hidden browser),
-`YW_URL=http://127.0.0.1:3000/` + `YW_NOPRELOAD=1` (review the UI with mock data).
+以下开发标志通过环境变量启用，不影响正常使用：
 
-## 7. Notes on ToS / etiquette
+- `YW_DIR`、`YW_WAIT`。
+- `YW_SHOT=feed=/tmp/a.png,live=/tmp/b.png,…`：截取各标签页。
+- `YW_QA=1`：通过 IPC 驱动界面并输出验证结果。
+- `YW_BROWSER_TEST=1`：探测隐藏浏览器。
+- `YW_URL=http://127.0.0.1:3000/` + `YW_NOPRELOAD=1`：使用模拟数据检查界面。
 
-Polling interval floors are enforced (≥15s; defaults 45s–3min) to keep load on
-these services negligible. Cookie/browser-session scraping is for *your own*
-account, personal use; the official X API bearer path is the compliant option for
-anything heavier. Do not republish the scraped content — this app only shows it
-to you.
+## 7. 服务条款与使用礼仪
+
+应用限制轮询间隔不低于 15 秒，默认 45 秒至 3 分钟，避免给平台造成过多负载。
+Cookie 和浏览器会话抓取仅用于你自己的账号及个人使用；
+更高频或更大规模的 X 接入应使用官方 API。
+请勿重新发布抓取内容；本应用用于个人查看和提醒。

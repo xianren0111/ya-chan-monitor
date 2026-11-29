@@ -136,6 +136,7 @@ button,input,select,textarea{font-family:inherit}
 .tag.bilibiliLive{background:#152a33;color:var(--yt)}.tag.youtube{background:#2b1414;color:#ff7a7a}.tag.qq{background:#122a3f;color:var(--qq)}.tag.missevan{background:#26102c;color:#e58fd2}
 .tag.kind-live_start{background:var(--coral);color:#160004}
 .tag.kind-live_end{background:#3a2a12;color:var(--amber)}
+.tag.kind-live_upcoming{background:#3a2a12;color:var(--amber)}
 .tag.kind-video{background:#1d1033;color:#b39dff}
 .who{font-size:12.5px;color:var(--ink2)}.who b{color:#fff;font-weight:600}
 .when{margin-left:auto;font:600 11px var(--mono);color:var(--ink3);white-space:nowrap}
@@ -267,6 +268,7 @@ html[data-theme="light"] .tag.missevan{background:#faebf7;color:#7c2270}
 html[data-theme="light"] .tag.kind-video{background:#efeafd;color:#4b2f8f}
 html[data-theme="light"] .tag.kind-live_start{background:var(--coral);color:#fff}
 html[data-theme="light"] .tag.kind-live_end{background:#fbeeda;color:#7a4b00}
+html[data-theme="light"] .tag.kind-live_upcoming{background:#fbeeda;color:#7a4b00}
 html[data-theme="light"] .lcard{background:#fff;border-color:var(--line)}
 html[data-theme="light"] .lcard.live{background:#fff7f8;border-color:#eab8c1}
 html[data-theme="light"] .lcard .st,html[data-theme="light"] .lcard .st{background:#e6eff1;color:#4a6771}

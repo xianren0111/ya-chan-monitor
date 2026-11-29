@@ -8,7 +8,7 @@ const { hash, toMs } = require('./util');
  *   source,       twitter | bilibiliDynamic | bilibiliLive | youtube | qq
  *   accountId,    config account key (e.g. "yahchan88")
  *   accountLabel, display name of the account
- *   kind,         post | video | live_start | live_end
+ *   kind,         post | video | live_upcoming | live_start | live_end
  *   title, text, url, author, avatar, images[], ts(ms),
  *   metrics,      { views?, likes?, reposts?, comments?, readers?, online? }
  *   live,         boolean -> should pop a "now live" alert

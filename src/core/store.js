@@ -270,6 +270,18 @@ class Store {
     this.writeAtomic(this.paths.items, list, 'items');
   }
 
+  replaceItems(list) {
+    this.saveItems(list);
+    if (this.lastWriteError) throw new Error(`Items write failed: ${this.lastWriteError.message}`);
+    this.itemsCache = null;
+  }
+
+  replaceState(state) {
+    this.saveState(state);
+    if (this.lastWriteError) throw new Error(`State write failed: ${this.lastWriteError.message}`);
+    this.stateCache = null;
+  }
+
   /** Plain JSON-serialisable snapshot, cheap enough for an IPC handler. */
   integrityReport() {
     const files = KINDS.map((k) => {

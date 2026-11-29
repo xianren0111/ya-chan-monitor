@@ -175,6 +175,19 @@ test('store: touch + flushNow persist items/state; settings save straight away',
   assert.equal(new Store(dir).loadSettings().general.x, 1, 'settings bypass the debounce');
 });
 
+test('store: replaceItems surfaces failed writes and retains pending items', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yw-replace-items-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new Store(dir);
+  const original = [{ id: 'qq:old' }];
+  store.itemsCache = original;
+  t.mock.method(store, 'saveItems', () => {
+    store.lastWriteError = { kind: 'items', message: 'fixture disk full' };
+  });
+  assert.throws(() => store.replaceItems([]), /fixture disk full/);
+  assert.equal(store.itemsCache, original, 'failed replacement must not discard queued data');
+});
+
 test('a recovery point always exists, even for a brand-new store', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yw-store-always-'));
   try {

@@ -12,6 +12,7 @@ const { Manager } = require('../src/core/manager');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const vm = require('node:vm');
 
 const WBI_JSON = { code: 0, data: { wbi_img: { img_url: 'https://i0.hdslb.com/bfs/wbi/aa11bb22cc33dd44.json', sub_url: 'https://i0.hdslb.com/bfs/wbi/ee55ff66gg77hh88.json' } } };
 const SPI = { code: 0, data: { b_3: 'BUVIDXXX' } };
@@ -53,6 +54,149 @@ const ctxOf = (http, extra = {}) => ({
   browser: null,
   log: () => {},
   ...extra,
+});
+
+test('Bilibili browser-only dynamic polling preserves long IDs and never requests polling or history APIs', async () => {
+  const id = '1234567890123456789';
+  const url = `https://t.bilibili.com/${id}`;
+  const node = {
+    querySelector: (selector) => selector.startsWith('a[') ? { href: url } : { innerText: '网页动态' },
+    querySelectorAll: () => [],
+  };
+  const ctx = ctxOf(async () => { assert.fail('browser-only must not call HTTP'); }, {
+    cfg: { strategy: 'browser' },
+    browser: {
+      available: true,
+      read: async (page, opts) => {
+        assert.match(page, /space\.bilibili\.com\/1377545740\/dynamic/);
+        return JSON.parse(vm.runInNewContext(opts.script, {
+          document: { querySelectorAll: () => [node], title: '动态', body: { innerText: '会员' } },
+        }));
+      },
+    },
+  });
+  const r = await bd.check(ctx);
+  assert.equal(r.ok, true);
+  assert.equal(r.strategy, 'browser');
+  assert.equal(r.items[0].nativeId, id);
+  assert.equal(r.items[0].url, url);
+  assert.match((await bd.loadOlder(ctx)).unsupported, /不调用历史 API/);
+});
+
+test('Bilibili browser-only dynamic failures are explicit and do not fall back to HTTP', async () => {
+  const ctx = ctxOf(async () => { assert.fail('no API fallback'); }, { cfg: { strategy: 'browser' } });
+  await assert.rejects(bd.check(ctx), /requires the desktop browser session/);
+  ctx.browser = { available: true, read: async () => ({ error: 'page blocked' }) };
+  const r = await bd.check(ctx);
+  assert.equal(r.ok, false);
+  assert.match(r.detail, /page blocked/);
+  assert.match(r.hint, /不会自动调用 API/);
+});
+
+test('Bilibili browser room metadata drives start, title update, replay and end without HTTP', async () => {
+  const live = require('../src/adapters/bilibiliLive');
+  const start = Math.floor(Date.now() / 1000) - 1800;
+  let status = 0;
+  let title = 'First title';
+  const ctx = {
+    account: { key: '7', roomId: 7, label: 'Room' }, cfg: { strategy: 'browser' }, state: {}, log: () => {},
+    http: async () => { assert.fail('browser-only must not call HTTP'); },
+    browser: {
+      available: true,
+      read: async (url, opts) => {
+        assert.equal(url, 'https://live.bilibili.com/7');
+        assert.equal(opts.partition, 'persist:bilibili');
+        return JSON.parse(vm.runInNewContext(opts.script, { window: {
+          __NEPTUNE_IS_MY_WAIFU__: {
+            roomInitRes: { code: 0, data: { room_id: 7000, short_id: 7, live_status: status } },
+            roomInfoRes: { code: 0, data: { room_info: { room_id: 7000, title, live_start_time: start, cover: 'https://img.example/cover.jpg' } } },
+          },
+        } }));
+      },
+    },
+  };
+  assert.equal((await live.check(ctx)).items.length, 0);
+  status = 1;
+  let r = await live.check(ctx);
+  assert.equal(r.strategy, 'browser');
+  assert.equal(r.items[0].kind, 'live_start');
+  assert.equal(r.items[0].ts, start * 1000);
+  assert.equal(r.items[0].extra.startTs, start * 1000);
+  assert.deepEqual(r.items[0].images, ['https://img.example/cover.jpg']);
+  assert.equal((await live.check(ctx)).items.length, 0);
+  title = 'Changed title';
+  assert.equal((await live.check(ctx)).items[0].kind, 'live_update');
+  status = 2;
+  assert.equal((await live.check(ctx)).items[0].kind, 'live_end');
+  assert.equal(ctx.state.live, false, 'replays are not active streams');
+  assert.equal((await live.check(ctx)).items.length, 0);
+});
+
+test('Bilibili browser room read failures and unverified metadata never change a live state', async () => {
+  const live = require('../src/adapters/bilibiliLive');
+  const ctx = {
+    account: { key: '7' }, cfg: { strategy: 'browser' },
+    state: { live: true, liveStartSig: 'existing', lastPollAt: 123 },
+    http: async () => { assert.fail('no API fallback'); },
+  };
+  const before = { ...ctx.state };
+  await assert.rejects(live.check(ctx), /requires the desktop browser session/);
+  for (const response of [
+    { error: 'page blocked' },
+    {},
+    { init: { code: 0, data: { room_id: 8, live_status: 0 } }, room: { code: 0, data: { room_info: {} } } },
+    { init: { code: 0, data: { room_id: 7 } }, room: { code: 0, data: { room_info: {} } } },
+    { init: { code: 0, data: { room_id: 7, live_status: '' } }, room: { code: 0, data: { room_info: {} } } },
+  ]) {
+    ctx.browser = { available: true, read: async () => response };
+    await assert.rejects(live.check(ctx), /page blocked|metadata unavailable|ID mismatch|live status unavailable/);
+    assert.deepEqual(ctx.state, before);
+  }
+});
+
+test('Bilibili automatic live mode uses the browser after API failure while API-only remains strict', async () => {
+  const live = require('../src/adapters/bilibiliLive');
+  let browserReads = 0;
+  const logs = [];
+  const ctx = {
+    account: { key: '7' }, cfg: { strategy: 'auto' }, state: {}, log: (m) => logs.push(m),
+    http: async () => ({ status: 412, error: 'HTTP 412' }),
+    browser: {
+      available: true, read: async () => {
+        browserReads++;
+        return { init: { code: 0, data: { room_id: 7, live_status: 0 } }, room: { code: 0, data: { room_info: { title: 'Room' } } } };
+      },
+    },
+  };
+  assert.equal((await live.check(ctx)).strategy, 'browser');
+  assert.equal(browserReads, 1);
+  assert.match(logs[0], /API failed/);
+  ctx.cfg.strategy = 'api';
+  await assert.rejects(live.check(ctx), /HTTP 412/);
+  assert.equal(browserReads, 1);
+});
+
+test('Bilibili browser-only manager polling and resync disable API window backfill and history capability', async (t) => {
+  const { WebStore } = require('../src/web/webStore');
+  const m = new Manager({
+    store: new WebStore({ backend: { getItem: () => null, setItem() {}, removeItem() {} } }),
+    http: async () => { assert.fail('polling, resync and backfill must not call HTTP'); },
+    browser: { available: true, read: async () => ({
+      logged: true, out: [{ id: '1234567890123456789', text: 'Post', time: '1小时前', href: 'https://t.bilibili.com/1234567890123456789' }],
+    }) },
+  });
+  t.after(() => m.stop());
+  m.settings.bilibiliDynamic = { enabled: true, intervalMs: 0, strategy: 'browser', accounts: [{ key: '1377545740' }] };
+  await m.check('bilibiliDynamic');
+  assert.equal(m.statuses.bilibiliDynamic.ok, true);
+  assert.equal(m.historyCoverage('bilibiliDynamic').supported, false);
+  const history = await m.loadOlder('bilibiliDynamic');
+  assert.equal(history.results[0].unsupported, true);
+  const sync = await m.resync('bilibiliDynamic', 7);
+  assert.equal(sync.results[0].accounts[0].pages, 0);
+  assert.equal(sync.results[0].accounts[0].covered, false);
+  assert.match(sync.results[0].accounts[0].note, /不调用历史 API/);
+  assert.equal(m.items.length, 1);
 });
 
 /* ----------------------------- 2) the stale label ----------------------------- */

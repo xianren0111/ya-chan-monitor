@@ -13,6 +13,8 @@ const { resolveAccount } = require('./talent');
 const { logText } = require('./util');
 
 const DAY_MS = 86400000;
+const BILIBILI_SOURCES = ['bilibiliDynamic', 'bilibiliLive'];
+const BILIBILI_CONCURRENCY = 3;
 
 /** tiny non-crypto digest, enough to recognise our own clipboard writes */
 function hashText(str) {
@@ -102,9 +104,12 @@ class Manager {
     this.onEvent = onEvent || (() => {});
     this.logBuffer = [];
     this.timers = new Map();
+    this.cleanupTimer = null;
     this.running = new Set();
     this.active = new Map();
     this.resyncing = new Set(); // sources currently being force-synced
+    this.resyncJobs = new Set();
+    this.bilibiliPool = { active: 0, dynamic: 0, queue: [] };
     this.bootAt = Date.now();
     this.statuses = {};
     // nothing else: set by the host (desktop / headless / webview)
@@ -176,7 +181,7 @@ class Manager {
     this.items = this.items.filter((i) => !drop.has(i.id));
     const seen = this.state.seen || {};
     for (const id of drop) delete seen[id];
-    this.store.touch('items', this.items.slice(0, this.settings.general.maxItems));
+    this.store.touch('items', this.savedItems());
     this.store.touch('state', this.state);
     this.log(`Removed ${drop.size} duplicate items attributed to multiple accounts`);
     return { removed: drop.size };
@@ -209,6 +214,7 @@ class Manager {
       title: it.title || '',
       image: (it.images || [])[0] || '',
       startTs: (it.extra || {}).startTs || 0,
+      scheduledStartTs: (it.extra || {}).scheduledStartTs || 0,
       endTs: (it.extra || {}).endTs || 0,
       durationMin: (it.extra || {}).durationMin || 0,
       url: it.url || '',
@@ -264,7 +270,7 @@ class Manager {
       }
     }
     if (fixed) {
-      this.store.touch('items', this.items.slice(0, this.settings.general.maxItems));
+      this.store.touch('items', this.savedItems());
       this.log(`Assigned talent ownership to ${fixed} archived items`);
     }
     return { fixed };
@@ -272,6 +278,10 @@ class Manager {
 
   start() {
     this.log(`Monitoring started. Sources: ${this.enabledSources().join(', ') || '(all disabled)'}`);
+    this.runDailyCleanup();
+    if (this.cleanupTimer) clearInterval(this.cleanupTimer);
+    this.cleanupTimer = setInterval(() => this.runDailyCleanup(), 60000);
+    if (this.cleanupTimer.unref) this.cleanupTimer.unref();
     this.reattributeTalents();
     this.dedupeCrossChannel();
     this.warnSharedChannels();
@@ -280,6 +290,8 @@ class Manager {
   }
 
   stop() {
+    if (this.cleanupTimer) clearInterval(this.cleanupTimer);
+    this.cleanupTimer = null;
     for (const t of this.timers.values()) clearInterval(t);
     this.timers.clear();
     this.store.flushNow();
@@ -298,6 +310,48 @@ class Manager {
 
   adapter(source) {
     return ADAPTERS.find((a) => a.source === source);
+  }
+
+  bilibiliSources() {
+    const sources = BILIBILI_SOURCES.filter((source) => this.cfgFor(source).enabled);
+    if (!sources.length) {
+      const message = 'Enable Bilibili dynamic or live monitoring before checking this platform.';
+      this.log(message, 'error');
+      throw new Error(message);
+    }
+    return sources;
+  }
+
+  runPlatformTask(source, task) {
+    if (!BILIBILI_SOURCES.includes(source)) return task();
+    return new Promise((resolve, reject) => {
+      this.bilibiliPool.queue.push({ source, task, resolve, reject });
+      this.drainBilibiliQueue();
+    });
+  }
+
+  drainBilibiliQueue() {
+    const pool = this.bilibiliPool;
+    while (pool.active < BILIBILI_CONCURRENCY && pool.queue.length) {
+      const live = pool.queue.findIndex((job) => job.source === 'bilibiliLive');
+      // Leave one slot available for live checks even during a long history sweep.
+      const index = live >= 0 ? live : pool.dynamic < BILIBILI_CONCURRENCY - 1 ? 0 : -1;
+      if (index < 0) break;
+      const job = pool.queue.splice(index, 1)[0];
+      pool.active++;
+      if (job.source === 'bilibiliDynamic') pool.dynamic++;
+      (async () => {
+        try {
+          job.resolve(await job.task());
+        } catch (error) {
+          job.reject(error);
+        } finally {
+          pool.active--;
+          if (job.source === 'bilibiliDynamic') pool.dynamic--;
+          this.drainBilibiliQueue();
+        }
+      })();
+    }
   }
 
   /**
@@ -385,11 +439,15 @@ class Manager {
 
   /* ------------------------------- checking ----------------------------- */
   async check(source, opts = {}) {
+    if (source === 'bilibili') {
+      const results = await Promise.all(this.bilibiliSources().map((member) => this.check(member, opts)));
+      return { source, items: results.flatMap((result) => result.items || []), results };
+    }
     const a = this.adapter(source);
     if (!a) return { error: 'unknown source' };
     // during a forced sync the cursors are intentionally empty: a regular poll
     // landing here would double-fetch and re-seed them halfway through the sweep
-    if (this.resyncing.has(source) && !(a.kind === 'live')) {
+    if ((this.resyncing.has(source) || this.resyncJobs.has(source)) && !(a.kind === 'live')) {
       return { skipped: 'resync', items: [], status: this.statuses[source] };
     }
     // live rooms are exempt: waiting for a long 30-day sweep to finish would hold the
@@ -451,7 +509,7 @@ class Manager {
         };
         const entry = { key: account.key, label: account.label || account.key, talent: account.talent || null };
         try {
-          let res = await a.check(ctx);
+          let res = await this.runPlatformTask(source, () => a.check(ctx));
           if (account.talent) for (const it of res.items || []) it.talent = it.talent || account.talent;
         // 窗口过滤：常规轮询只收录最近 backfillDays 天内的内容；更早的只有用户
         // 主动点「载入更早」时才写入（loadOlder 走另一条路径，不受此限制）
@@ -545,7 +603,7 @@ class Manager {
 
     const fresh = this.accept(collected, source, !!opts.initial);
     this.publish(fresh);
-    this.store.touch('items', this.items.slice(0, this.settings.general.maxItems));
+    this.store.touch('items', this.savedItems());
     this.store.touch('state', this.state);
     this.onEvent('status', { ...st });
     return { items: fresh, status: st };
@@ -561,7 +619,21 @@ class Manager {
       const it = makeItem(raw);
       if (!it.nativeId && !it.url) continue;
       const key = it.id;
-      if (seen[key]) continue;
+      if (seen[key]) {
+        const existing = source === 'youtube' && this.items.find((item) => item.id === key);
+        if (existing && ['video', 'live_upcoming'].includes(existing.kind) &&
+            it.extra?.broadcastStatus && it.extra.broadcastStatus !== 'unknown' &&
+            (existing.kind !== it.kind || it.kind === 'live_upcoming')) {
+          const started = it.kind === 'live_start';
+          this.mergeItem(it, source);
+          existing.live = !!it.live;
+          if (started) {
+            this.sortFeed();
+            if (!initial && it.ts >= minTs) { existing.read = false; fresh.push(existing); }
+          }
+        }
+        continue;
+      }
       seen[key] = Date.now();
       this.insertSorted(it);
       // first run: keep history visible but silent
@@ -569,7 +641,9 @@ class Manager {
       if (silent) it.read = true;
       else fresh.push(it);
     }
-    if (this.items.length > this.settings.general.maxItems * 1.5) this.items.length = this.settings.general.maxItems;
+    if (!this.settings.general.autoCleanup && this.items.length > this.settings.general.maxItems * 1.5) {
+      this.items.length = this.settings.general.maxItems;
+    }
     // prune seen map
     const keys = Object.keys(seen);
     if (keys.length) this.store.touch('state', this.state);
@@ -640,7 +714,7 @@ class Manager {
     st.bridge = { lastAt: Date.now(), error: meta.error || null, port: this.cfgFor('qq').bridgePort };
     const fresh = this.accept([it], 'qq', false);
     this.publish(fresh);
-    this.store.touch('items', this.items.slice(0, this.settings.general.maxItems));
+    this.store.touch('items', this.savedItems());
     this.store.touch('state', this.state);
     return it;
   }
@@ -692,7 +766,7 @@ class Manager {
     if (!this.forwarder || !this.forwarder.enabled) return;
     for (const it of fresh) {
       const urgent =
-        String(it.kind).startsWith('live') ||
+        (String(it.kind).startsWith('live') && it.kind !== 'live_upcoming') ||
         !!it.live ||
         require('./notifyRules').matchesKeyword(it, this.settings.general.keywordAlerts);
       this.forwarder
@@ -710,6 +784,16 @@ class Manager {
    * 结果静默写入信息流（不弹通知），因为这是用户主动要的历史。
    */
   async loadOlder(source, accountKey) {
+    if (source === 'bilibili') {
+      const members = this.bilibiliSources().filter((member) => this.adapter(member).loadOlder);
+      if (!members.length) {
+        const message = 'Enable Bilibili dynamic monitoring to load platform history.';
+        this.log(message, 'warn');
+        throw new Error(message);
+      }
+      const reports = await Promise.all(members.map((member) => this.loadOlder(member, accountKey)));
+      return { ok: reports.some((report) => report.ok), results: reports.flatMap((report) => report.results || []) };
+    }
     const a = this.adapter(source);
     if (!a) return { ok: false, error: 'unknown source' };
     if (!a.loadOlder) {
@@ -744,7 +828,7 @@ class Manager {
           clip: this.external.clip,
           log: (m) => this.log(`[${source}] ${m}`),
         };
-        const res = await a.loadOlder(ctx);
+        const res = await this.runPlatformTask(source, () => a.loadOlder(ctx));
         if (res.unsupported) {
           results.push({ account: account.label || account.key, ok: false, unsupported: true, error: res.unsupported });
           st.history[account.key] = { loading: false, error: res.unsupported, supported: false };
@@ -796,7 +880,7 @@ class Manager {
         this.log(`[${source}] History backfill failed: ${e.message}`, 'error');
       }
       this.store.touch('state', this.state);
-      this.store.touch('items', this.items.slice(0, this.settings.general.maxItems));
+      this.store.touch('items', this.savedItems());
     }
     this.onEvent('status', { ...this.statuses[source] });
     this.onEvent('history:done', { source, results });
@@ -827,7 +911,7 @@ class Manager {
       windowStatus(this.itemsFor(source, ctx.account.key), days, Date.now(), { fetchedFrontier: ctx.state.windowFrontierTs }).covered;
     while (guard++ < 3 && !coveredNow()) {
       try {
-        const res = await a.loadOlder({ ...ctx, win: { from: floor, to: Date.now(), days } });
+        const res = await this.runPlatformTask(source, () => a.loadOlder({ ...ctx, win: { from: floor, to: Date.now(), days } }));
         if (res && res.unsupported) { note = res.unsupported; break; }
         const walked = oldestTs(res.items || []);
         if (walked && (!ctx.state.windowFrontierTs || walked < ctx.state.windowFrontierTs)) ctx.state.windowFrontierTs = walked;
@@ -898,8 +982,10 @@ class Manager {
     const w = windowStatus(this.itemsFor(source), days, Date.now(), { fetchedFrontier: wf.length ? Math.min(...wf) : 0 });
     const front = accounts.map((x) => x.frontierTs).filter(Boolean);
     return {
-      supported: !!(a && a.loadOlder),
-      how: (a && a.historyHow) || '',
+      supported: !!(a && a.loadOlder) && !(source === 'bilibiliDynamic' && cfg.strategy === 'browser'),
+      how: source === 'bilibiliDynamic' && cfg.strategy === 'browser'
+        ? '仅网页模式不调用历史 API；只能同步网页当前显示的动态，不能保证覆盖完整时间窗口。'
+        : (a && a.historyHow) || '',
       accounts,
       // prefer real rows; only fall back to the fetch frontier when this
       // source holds nothing at all, otherwise a stale 2021 marker outlives the data
@@ -937,30 +1023,36 @@ class Manager {
    */
   async resync(source, opts = {}) {
     const days = Math.max(1, Math.min(365, Math.round(Number(opts.days) || this.settings.general.backfillDays || 7)));
-    const list = source === 'all' ? this.enabledSources() : [source];
-    const t0 = Date.now();
-    const results = [];
-    this.log(`Starting forced sync: ${list.length} sources, ${days} days (reset incremental cursors and fetch the full window)`);
-    this.onEvent('resync', { phase: 'start', days, sources: list });
-    const jobs = list.map((src) => this._resyncSource(src, days, opts, t0).catch((e) => ({ source: src, ok: false, error: e.message, accounts: [] })));
-    const done = await Promise.all(jobs);
-    for (const r of done) {
-      results.push(r);
-      this.log(
-        `[${r.source}] Forced sync: fetched ${r.fetched}, discarded ${r.outside} outside the window, added ${r.added}, refreshed ${r.refreshed}, pages ${r.pages}, errors ${r.errors.length}${r.note ? '; see sync report for details' : ''}`,
-        r.errors.length && !r.added && !r.refreshed ? 'warn' : 'info'
+    const list = source === 'all' ? this.enabledSources() : source === 'bilibili' ? this.bilibiliSources() : [source];
+    if (list.some((member) => this.resyncJobs.has(member))) return { ok: false, pending: true };
+    for (const member of list) this.resyncJobs.add(member);
+    try {
+      const t0 = Date.now();
+      const results = [];
+      this.log(`Starting forced sync: ${list.length} sources, ${days} days (reset incremental cursors and fetch the full window)`);
+      this.onEvent('resync', { phase: 'start', days, sources: list });
+      const jobs = list.map((src) => this._resyncSource(src, days, opts, t0).catch((e) => ({ source: src, ok: false, error: e.message, accounts: [] })));
+      const done = await Promise.all(jobs);
+      for (const r of done) {
+        results.push(r);
+        this.log(
+          `[${r.source}] Forced sync: fetched ${r.fetched}, discarded ${r.outside} outside the window, added ${r.added}, refreshed ${r.refreshed}, pages ${r.pages}, errors ${r.errors.length}${r.note ? '; see sync report for details' : ''}`,
+          r.errors.length && !r.added && !r.refreshed ? 'warn' : 'info'
+        );
+      }
+      this.store.touch('items', this.savedItems());
+      this.store.touch('state', this.state);
+      this.store.flushNow && this.store.flushNow();
+      const sum = results.reduce(
+        (a, r) => ({ added: a.added + r.added, refreshed: a.refreshed + r.refreshed, fetched: a.fetched + r.fetched, pages: a.pages + r.pages }),
+        { added: 0, refreshed: 0, fetched: 0, pages: 0 }
       );
+      const rep = { ok: results.some((r) => r.ok), days, results, ...sum, ms: Date.now() - t0 };
+      this.onEvent('resync', { phase: 'done', days, results, total: sum, ms: rep.ms });
+      return rep;
+    } finally {
+      for (const member of list) this.resyncJobs.delete(member);
     }
-    this.store.touch('items', this.items.slice(0, this.settings.general.maxItems));
-    this.store.touch('state', this.state);
-    this.store.flushNow && this.store.flushNow();
-    const sum = results.reduce(
-      (a, r) => ({ added: a.added + r.added, refreshed: a.refreshed + r.refreshed, fetched: a.fetched + r.fetched, pages: a.pages + r.pages }),
-      { added: 0, refreshed: 0, fetched: 0, pages: 0 }
-    );
-    const rep = { ok: results.some((r) => r.ok), days, results, ...sum, ms: Date.now() - t0 };
-    this.onEvent('resync', { phase: 'done', days, results, total: sum, ms: rep.ms });
-    return rep;
   }
 
   async _resyncSource(src, days, opts, t0) {
@@ -1052,7 +1144,7 @@ class Manager {
     };
     try {
       // pass 1: newest page. Cursors are empty, so this yields a full page (not a delta)
-      const first = await a.check(ctx);
+      const first = await this.runPlatformTask(src, () => a.check(ctx));
       take(this._window(first.items || [], days));
       r.oldest = oldestTs(first.items || []);
       // an adapter that fetched nothing because of risk control or an unparsable shape
@@ -1080,17 +1172,17 @@ class Manager {
     while (!covered && guard++ < RESYNC_MAX_PAGES && a.loadOlder) {
       let res2;
       try {
-        res2 = await a.loadOlder({ ...ctx, win: { from: floor, to: anchor, days } });
+        res2 = await this.runPlatformTask(src, () => a.loadOlder({ ...ctx, win: { from: floor, to: anchor, days } }));
       } catch (e) {
         r.errors.push(e.message);
         r.note = `翻页失败：${e.message}`.slice(0, 140);
         break;
       }
-      r.pages++;
       if (res2 && res2.unsupported) {
         r.note = res2.unsupported;
         break;
       }
+      r.pages++;
       const items = (res2 && res2.items) || [];
       const walked = oldestTs(items);
       take(this._window(items, days));
@@ -1188,7 +1280,9 @@ class Manager {
       if (it.text) existing.text = it.text;
       if (it.images && it.images.length) existing.images = it.images;
       if (it.url) existing.url = it.url;
-      if (it.kind && it.kind !== 'post') existing.kind = it.kind;
+      const unverifiedPreview = source === 'youtube' && existing.kind === 'live_upcoming' &&
+        it.kind === 'video' && !['video', 'ended'].includes(it.extra?.broadcastStatus);
+      if (it.kind && it.kind !== 'post' && !unverifiedPreview) existing.kind = it.kind;
       existing.metrics = { ...(existing.metrics || {}), ...(it.metrics || {}) };
       existing.extra = { ...(existing.extra || {}), ...(it.extra || {}) };
       if (!existing.talent && (it.talent || (raw && raw.talent))) existing.talent = it.talent || raw.talent;
@@ -1225,7 +1319,7 @@ class Manager {
       // forget the ids too, otherwise a legitimate future copy would be deduped away
       const seen = this.state.seen || {};
       for (const k of Object.keys(seen)) if (/^qq:/.test(k) && !this.items.some((i) => i.id === k)) delete seen[k];
-      this.store.touch('items', this.items.slice(0, this.settings.general.maxItems));
+      this.store.touch('items', this.savedItems());
       this.store.touch('state', this.state);
       this.log(`Removed ${removed} QQ messages incorrectly captured from this app's text`);
     }
@@ -1329,7 +1423,10 @@ class Manager {
   /* -------------------------------- views ------------------------------- */
   feed(filter = {}) {
     let list = this.items;
-    if (filter.source && filter.source !== 'all') list = list.filter((i) => i.source === filter.source);
+    if (filter.source && filter.source !== 'all') {
+      const sources = filter.source === 'bilibili' ? BILIBILI_SOURCES : [filter.source];
+      list = list.filter((i) => sources.includes(i.source));
+    }
     if (filter.query) {
       const q = filter.query.toLowerCase();
       list = list.filter((i) => `${i.title} ${i.text} ${i.author} ${(i.extra?.topics || '')}`.toLowerCase().includes(q));
@@ -1402,7 +1499,7 @@ class Manager {
         n++;
       }
     }
-    this.store.touch('items', this.items.slice(0, this.settings.general.maxItems));
+    this.store.touch('items', this.savedItems());
     return n;
   }
 
@@ -1411,6 +1508,103 @@ class Manager {
     this.store.saveItems(this.items);
     this.onEvent('feed:cleared', { source });
     return this.items.length;
+  }
+
+  savedItems() {
+    return this.settings.general.autoCleanup ? this.items : this.items.slice(0, this.settings.general.maxItems);
+  }
+
+  runDailyCleanup() {
+    try {
+      const result = this.housekeepDaily();
+      if (!result.skipped) this.onEvent('cleanup', { ok: true, ...result });
+      return result;
+    } catch (error) {
+      const result = { ok: false, error: error.message };
+      this.onEvent('cleanup', result);
+      return result;
+    }
+  }
+
+  housekeepDaily() {
+    if (!this.settings.general.autoCleanup) return { skipped: 'disabled' };
+    const today = new Date(Date.now());
+    const day = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    if (this.state.dailyCleanup?.day >= day) return { skipped: 'already-cleaned' };
+    if (this.active.size || this.running.size || this.resyncing.size || this.resyncJobs.size) return { skipped: 'busy' };
+    try {
+      const days = this.settings.general.backfillDays;
+      const cutoff = new Date(today);
+      cutoff.setHours(0, 0, 0, 0);
+      cutoff.setDate(cutoff.getDate() - days + 1);
+      let keptStarred = 0;
+      let keptUnknown = 0;
+      const remaining = this.items.filter((item) => {
+        if (item.star) { keptStarred++; return true; }
+        const ts = Number(item.ts);
+        if (!Number.isFinite(ts) || ts <= 0 || item.extra?.timeUnknown) { keptUnknown++; return true; }
+        return ts >= cutoff.getTime();
+      });
+      const removed = this.items.length - remaining.length;
+      const nextState = { ...this.state, dailyCleanup: { day, days, removed } };
+      if (removed) this.store.replaceItems(remaining);
+      try {
+        this.store.replaceState(nextState);
+      } catch (error) {
+        if (removed) {
+          try { this.store.replaceItems(this.items); }
+          catch (restoreError) {
+            this.items = remaining;
+            throw new Error(`Cleanup checkpoint failed: ${error.message}; items restore failed: ${restoreError.message}`);
+          }
+        }
+        throw error;
+      }
+      this.items = remaining;
+      this.state = nextState;
+      if (removed) this.onEvent('feed:cleared', { source: 'all' });
+      this.log(`Daily cleanup (${day}, ${days} local calendar days): removed ${removed}; kept ${keptStarred} starred and ${keptUnknown} undated items`);
+      return { day, days, removed, keptStarred, keptUnknown, remaining: remaining.length };
+    } catch (error) {
+      this.log(`Daily cleanup failed: ${error.message}`, 'error');
+      throw error;
+    }
+  }
+
+  housekeepQQ(options = {}) {
+    try {
+      if (!options || !['older', 'all'].includes(options.mode)) throw new Error('Choose QQ housekeeping mode: older or all.');
+      if (options.mode === 'older' && (!Number.isSafeInteger(options.days) || options.days < 1)) {
+        throw new Error('QQ housekeeping days must be a positive integer.');
+      }
+      if (this.resyncing.has('qq')) throw new Error('QQ sync is running. Try housekeeping after it finishes.');
+      const cutoff = options.mode === 'older' ? Date.now() - options.days * DAY_MS : 0;
+      let keptStarred = 0;
+      let keptUnknown = 0;
+      const remaining = this.items.filter((item) => {
+        if (item.source !== 'qq') return true;
+        if (item.star) { keptStarred++; return true; }
+        if (options.mode === 'all') return false;
+        const ts = Number(item.ts);
+        if (!Number.isFinite(ts) || ts <= 0 || item.extra?.timeUnknown) {
+          keptUnknown++;
+          return true;
+        }
+        return ts >= cutoff;
+      });
+      const removed = this.items.length - remaining.length;
+      if (removed) {
+        this.store.replaceItems(remaining);
+        this.items = remaining;
+        // Keep seen IDs so ordinary capture does not immediately restore deleted messages.
+        this.onEvent('feed:cleared', { source: 'qq' });
+      }
+      this.log(`[qq] Housekeeping removed ${removed} messages; kept ${keptStarred} starred and ${keptUnknown} undated messages`);
+      return { removed, keptStarred, keptUnknown, remaining: remaining.filter((item) => item.source === 'qq').length };
+    } catch (e) {
+      this.log(`[qq] Housekeeping failed: ${e.message}`, 'error');
+      throw e;
+    }
   }
 
   /** snapshot for the UI: which source supports 回溯 and how far it has gone */

@@ -133,6 +133,7 @@ async function boot() {
               title: msg.title || '',
               image: (msg.images || [])[0] || '',
               startTs: (msg.extra || {}).startTs || 0,
+              scheduledStartTs: (msg.extra || {}).scheduledStartTs || 0,
               endTs: (msg.extra || {}).endTs || 0,
               durationMin: (msg.extra || {}).durationMin || 0,
               runningMin: (msg.extra || {}).runningMin || 0,
@@ -426,6 +427,12 @@ async function boot() {
 }
 
 function onEvent(kind, payload) {
+  if (kind === 'feed:cleared') {
+    unread = manager.unreadCounts().all;
+    refreshTray();
+    winSend(() => win, 'engine:status', payload);
+  }
+  if (kind === 'cleanup') winSend(() => win, 'engine:cleanup', payload);
   if (kind === 'item:new') {
     const dec = notifier.handle(payload);
     if (dec.send) {
@@ -823,6 +830,12 @@ ipcMain.handle('feed:read', (_e, ids) => {
   return n;
 });
 ipcMain.handle('feed:clear', (_e, source) => manager.clearFeed(source));
+ipcMain.handle('qq:housekeep', (_e, options) => {
+  const result = manager.housekeepQQ(options);
+  unread = manager.unreadCounts().all;
+  refreshTray();
+  return result;
+});
 /** start/stop the command poller to match the current settings */
 function syncTelegram() {
   try {
@@ -1029,7 +1042,8 @@ ipcMain.handle('qq:gateway-test', async () => {
 });
 ipcMain.handle('history:load', async (_e, { source, accountKey } = {}) => {
   const res = await manager.loadOlder(source || 'bilibiliDynamic', accountKey);
-  winSend(() => win, 'engine:status', manager.statuses[source]);
+  const sources = source === 'bilibili' ? manager.bilibiliSources() : [source || 'bilibiliDynamic'];
+  for (const member of sources) winSend(() => win, 'engine:status', manager.statuses[member]);
   return res;
 });
 ipcMain.handle('history:coverage', () => {

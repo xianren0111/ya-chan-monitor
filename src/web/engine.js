@@ -170,6 +170,7 @@ function createEngine({ onNotify, http, store } = {}) {
               title: msg.title || '',
               image: (msg.images || [])[0] || '',
               startTs: (msg.extra || {}).startTs || 0,
+              scheduledStartTs: (msg.extra || {}).scheduledStartTs || 0,
               endTs: (msg.extra || {}).endTs || 0,
               durationMin: (msg.extra || {}).durationMin || 0,
               runningMin: (msg.extra || {}).runningMin || 0,
@@ -201,6 +202,9 @@ function createEngine({ onNotify, http, store } = {}) {
   startTelegram();
 
   function onEvent(kind, payload) {
+    if (kind === 'log') return;
+    if (kind === 'feed:cleared') { emit('engine:status', payload); return; }
+    if (kind === 'cleanup') { emit('engine:cleanup', payload); return; }
     if (kind === 'item:new') deliver(payload);
     // resync progress goes out on the channel the desktop host uses, so app.js
     // can watch page-by-page counts the same way in both builds
@@ -270,6 +274,7 @@ function createEngine({ onNotify, http, store } = {}) {
     feed: (f) => manager.feed(f || {}),
     markRead: (ids) => manager.markRead(ids),
     clearFeed: (s) => manager.clearFeed(s),
+    housekeepQQ: (options) => manager.housekeepQQ(options),
     async setSettings(patch) {
       manager.saveSettings(patch);
       return require('../core/config').redact(manager.settings);

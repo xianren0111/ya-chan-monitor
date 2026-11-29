@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('yw', {
   feed: (f) => ipcRenderer.invoke('feed:get', f),
   markRead: (ids) => ipcRenderer.invoke('feed:read', ids),
   clearFeed: (s) => ipcRenderer.invoke('feed:clear', s),
+  housekeepQQ: (options) => ipcRenderer.invoke('qq:housekeep', options),
   setSettings: (p) => ipcRenderer.invoke('settings:set', p),
   check: (s) => ipcRenderer.invoke('source:check', s),
   netTest: () => ipcRenderer.invoke('net:test'),

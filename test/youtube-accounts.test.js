@@ -118,3 +118,177 @@ test('a person without a YouTube field contributes no channel', () => {
   // the person still gets their Bilibili dynamic monitored
   assert.ok(cfg.bilibiliDynamic.accounts.some((a) => a.talent === 'solo'));
 });
+
+const scheduled = Date.parse('2026-11-29T13:30:00+08:00');
+const upcomingPlayer = (videoId) => ({
+  videoDetails: { videoId, title: 'A scheduled stream', isUpcoming: true, isLiveContent: true },
+  playabilityStatus: { status: 'LIVE_STREAM_OFFLINE', liveStreamability: {
+    liveStreamabilityRenderer: { offlineSlate: { liveStreamOfflineSlateRenderer: { scheduledStartTime: String(scheduled / 1000) } } },
+  } },
+  microformat: { playerMicroformatRenderer: { liveBroadcastDetails: { isLiveNow: false, startTimestamp: new Date(scheduled).toISOString() } } },
+});
+
+test('broadcast metadata distinguishes delayed upcoming streams, active streams, archives and premieres', () => {
+  const parse = (data) => yt.internal.broadcastInfo(data, 'AAAAAAAAAAA', scheduled + 60000);
+  assert.equal(parse(upcomingPlayer('AAAAAAAAAAA')).status, 'upcoming', 'scheduled time passing is not proof of starting');
+  assert.equal(parse(upcomingPlayer('AAAAAAAAAAA')).scheduledStartTs, scheduled);
+  const active = upcomingPlayer('AAAAAAAAAAA');
+  active.videoDetails.isUpcoming = false;
+  active.microformat.playerMicroformatRenderer.liveBroadcastDetails.isLiveNow = true;
+  assert.equal(parse(active).status, 'live');
+  const archive = {
+    videoDetails: { videoId: 'AAAAAAAAAAA', isLiveContent: true },
+    microformat: { playerMicroformatRenderer: { liveBroadcastDetails: {
+      isLiveNow: false, startTimestamp: '2026-11-28T10:00:00Z', endTimestamp: '2026-11-28T11:00:00Z',
+    } } },
+  };
+  assert.equal(parse(archive).status, 'ended');
+  assert.equal(parse({ videoDetails: { videoId: 'AAAAAAAAAAA', title: 'LIVE 直播 配信', isLiveContent: false } }).status, 'video');
+  assert.equal(parse({ videoDetails: { videoId: 'AAAAAAAAAAA', isUpcoming: true, isLiveContent: false } }).status, 'video', 'a premiere is not a livestream');
+  assert.throws(() => parse({}), /no video broadcast metadata/);
+  assert.throws(() => parse(upcomingPlayer('BBBBBBBBBBB')), /different video/);
+});
+
+test('multiple RSS previews stay offline, reuse ordinary metadata and transition to live once', async () => {
+  const base = recorder();
+  let active = false;
+  const calls = {};
+  const state = {};
+  const ctx = {
+    account: { ...YA }, cfg: { includePosts: false }, state, log() {},
+    http: async (url, opts) => {
+      if (url.includes('feeds/videos.xml')) return { ok: true, text:
+        RSS('AAAAAAAAAAA', 'First preview') + RSS('BBBBBBBBBBB', 'Second preview') + RSS('CCCCCCCCCCC', 'LIVE archive') };
+      if (url.includes('/youtubei/v1/player')) {
+        const id = JSON.parse(opts.body).videoId;
+        calls[id] = (calls[id] || 0) + 1;
+        const data = id === 'CCCCCCCCCCC'
+          ? { videoDetails: { videoId: id, isLiveContent: false } } : upcomingPlayer(id);
+        if (active && id === 'AAAAAAAAAAA') {
+          data.videoDetails.isUpcoming = false;
+          data.microformat.playerMicroformatRenderer.liveBroadcastDetails.isLiveNow = true;
+        }
+        return { ok: true, json: data };
+      }
+      return base.http(url, opts);
+    },
+  };
+  const first = await yt.check(ctx);
+  assert.equal(first.live, false);
+  assert.equal(state.snapshot.live, false);
+  assert.deepEqual(first.items.map((item) => item.kind), ['live_upcoming', 'live_upcoming', 'video']);
+  assert.ok(first.items.every((item) => !item.live));
+  assert.equal(first.items[0].extra.scheduledStartTs, scheduled);
+  assert.equal(first.items[0].ts, Date.parse('2026-11-27T10:00:00Z'), 'publication and scheduled time stay separate');
+  active = true;
+  const second = await yt.check(ctx);
+  assert.equal(second.live, true);
+  assert.equal(second.items.filter((item) => item.nativeId === 'AAAAAAAAAAA').length, 1);
+  assert.equal(second.items.find((item) => item.nativeId === 'AAAAAAAAAAA').kind, 'live_start');
+  assert.equal(second.items.find((item) => item.nativeId === 'BBBBBBBBBBB').kind, 'live_upcoming');
+  assert.deepEqual(calls, { AAAAAAAAAAA: 2, BBBBBBBBBBB: 2, CCCCCCCCCCC: 1 });
+});
+
+test('verified upcoming player metadata overrides an unrelated manifest on the live page', async () => {
+  const base = recorder();
+  const result = await yt.check({
+    account: { ...YA }, cfg: { includePosts: false }, state: {}, log() {},
+    http: async (url, opts) => {
+      if (url.includes('live_stream?')) return { ok: true, text: 'unrelated/index.m3u8' };
+      if (url.endsWith('/live')) return { ok: true, text: '"videoId":"AAAAAAAAAAA"' };
+      if (url.includes('/youtubei/v1/player')) return { ok: true, json: upcomingPlayer('AAAAAAAAAAA') };
+      return base.http(url, opts);
+    },
+  });
+  assert.equal(result.live, false);
+  assert.deepEqual(result.items.map((item) => item.kind), ['live_upcoming']);
+});
+
+test('initial RSS classification uses at most three concurrent player requests', async () => {
+  const base = recorder();
+  let active = 0;
+  let peak = 0;
+  let calls = 0;
+  const entries = ['AAAAAAAAAAA', 'BBBBBBBBBBB', 'CCCCCCCCCCC', 'DDDDDDDDDDD', 'EEEEEEEEEEE', 'FFFFFFFFFFF']
+    .map((id) => RSS(id, id).match(/<entry>[\s\S]*?<\/entry>/)[0]).join('');
+  const result = await yt.check({
+    account: { ...YA }, cfg: { includePosts: false }, state: {}, log() {},
+    http: async (url, opts) => {
+      if (url.includes('feeds/videos.xml')) return { ok: true, text: `<feed>${entries}</feed>` };
+      if (url.includes('/youtubei/v1/player')) {
+        calls++;
+        peak = Math.max(peak, ++active);
+        await new Promise((resolve) => setImmediate(resolve));
+        active--;
+        return { ok: true, json: { videoDetails: { videoId: JSON.parse(opts.body).videoId, isLiveContent: false } } };
+      }
+      return base.http(url, opts);
+    },
+  });
+  assert.equal(calls, 6, 'every RSS entry receives metadata');
+  assert.equal(result.items.length, 6);
+  assert.equal(peak, 3, 'classification must be concurrent but bounded');
+});
+
+test('metadata failures retain known previews, report limitations and back off before retry', async () => {
+  const base = recorder();
+  const logs = [];
+  let fail = false;
+  let calls = 0;
+  const ctx = {
+    account: { ...YA }, cfg: { includePosts: false }, state: {}, log: (line) => logs.push(line),
+    http: async (url, opts) => {
+      if (url.includes('/youtubei/v1/player')) {
+        calls++;
+        return fail ? { ok: false, status: 429 } : { ok: true, json: upcomingPlayer('AAAAAAAAAAA') };
+      }
+      return base.http(url, opts);
+    },
+  };
+  await yt.check(ctx);
+  fail = true;
+  const failed = await yt.check(ctx);
+  assert.equal(failed.items[0].kind, 'live_upcoming');
+  assert.equal(failed.live, false);
+  assert.match(failed.hint, /未能核实/);
+  assert.ok(logs.some((line) => line.includes('Player HTTP 429')));
+  await yt.check(ctx);
+  assert.equal(calls, 2, 'failed metadata requests are not retried on every poll');
+  ctx.state.videoBroadcasts.AAAAAAAAAAA.checkedAt -= 300001;
+  fail = false;
+  const recovered = await yt.check(ctx);
+  assert.equal(calls, 3);
+  assert.equal(recovered.hint, '');
+});
+
+test('history loading preserves confirmed previews and checks explicit upcoming browse entries', async () => {
+  const now = Date.now();
+  const ctx = {
+    account: { ...YA }, cfg: {}, state: {},
+    win: { from: now - 864e5, to: now, days: 1 }, log() {},
+    http: async (url) => url.includes('/youtubei/v1/player')
+      ? { ok: true, json: upcomingPlayer('AAAAAAAAAAA') }
+      : { ok: true, json: { contents: { videoRenderer: {
+        videoId: 'AAAAAAAAAAA', title: { simpleText: 'Upcoming stream' },
+        upcomingEventData: { startTime: String(scheduled / 1000) },
+      } } } },
+  };
+  const result = await yt.loadOlder(ctx);
+  assert.equal(result.items[0].kind, 'live_upcoming');
+  assert.equal(result.items[0].extra.scheduledStartTs, scheduled);
+  assert.equal(result.items[0].live, false);
+});
+
+test('upcoming notification labels and captions do not claim a stream has started', () => {
+  const rules = require('../src/core/notifyRules');
+  const { alertCaption } = require('../src/core/telegram');
+  const item = { source: 'youtube', accountId: YA.key, kind: 'live_upcoming', title: 'Scheduled stream', extra: { scheduledStartTs: scheduled } };
+  assert.match(rules.titleFor(item), /直播预告/);
+  const caption = alertCaption({ ...item, name: 'Owner', startTs: Date.now() - 60000 });
+  assert.match(caption, /直播预告/);
+  assert.match(caption, /预定开播/);
+  assert.ok(!/已播|正在直播|🔴/.test(caption));
+  const settings = { general: { notifications: true, keywordAlerts: [] } };
+  assert.equal(rules.decide(item, settings).urgent, false);
+  assert.equal(rules.decide(item, { general: { ...settings.general, notifyOnLive: false } }).send, false);
+});

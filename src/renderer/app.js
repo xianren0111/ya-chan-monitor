@@ -22,6 +22,7 @@ const { fmtCN, fmtDateTime, fmtShort, dayLabel, rel, liveEndLine } = YWT;
 const api = window.yw || window.__DEMO_API__;
 const SOURCE_META = {
   twitter: { label: 'X (Twitter)', icon: '𝕏', cls: 'x' },
+  bilibili: { label: 'Bilibili', icon: '📝', cls: 'bilibiliDynamic', sources: ['bilibiliDynamic', 'bilibiliLive'] },
   bilibiliDynamic: { label: 'Bilibili 动态', icon: '📝', cls: 'bilibiliDynamic' },
   bilibiliLive: { label: 'Bilibili 直播', icon: '🔴', cls: 'bilibiliLive' },
   youtube: { label: 'YouTube', icon: '▶️', cls: 'youtube' },
@@ -46,6 +47,18 @@ const store = {
 const $ = (id) => document.getElementById(id);
 const el = (t, c, h) => { const n = document.createElement(t); if (c) n.className = c; if (h !== undefined) n.innerHTML = h; return n; };
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function sourceKeys(source) {
+  return SOURCE_META[source]?.sources || [source];
+}
+function platformFor(source) {
+  return Object.keys(SOURCE_META).find((key) => SOURCE_META[key].sources?.includes(source)) || source;
+}
+function platformKeys() {
+  return Object.keys(SOURCE_META).filter((key) => key !== 'test' && platformFor(key) === key);
+}
+function sourceEnabled(source) {
+  return sourceKeys(source).some((key) => !!store.settings?.[key]?.enabled);
+}
 const fmtNum = (n) => { n = Number(n) || 0; return n >= 1e4 ? (n / 1e4).toFixed(1) + 'w' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n); };
 const clock = (ts) => fmtCN(ts, true);
 
@@ -130,6 +143,9 @@ const oldestDays = (w) => (w.oldest ? Math.round((Date.now() - w.oldest) / 864e5
  */
 function liveTimesHtml(it, now = Date.now()) {
   const ex = it.extra || {};
+  if (it.kind === 'live_upcoming') {
+    return `<div class="livetimes">📅 ${ex.scheduledStartTs ? `预定开播 ${esc(fmtCN(ex.scheduledStartTs, true))}` : '开播时间待定'}</div>`;
+  }
   const start = Number(ex.startTs) || 0;
   if (!start && !ex.durationMin) return '';
   const hm = (t) => {
@@ -158,7 +174,7 @@ function liveTimesHtml(it, now = Date.now()) {
 }
 
 function kindLabel(k, it) {
-  const map = { post: '动态', video: '视频', live_start: '开播', live_end: '下播', live_update: '直播中更新' };
+  const map = { post: '动态', video: '视频', live_start: '开播', live_end: '下播', live_update: '直播中更新', live_upcoming: '直播预告' };
   if (k === 'post' && it && it.source === 'youtube') return '帖子';
   if (k === 'post' && it && it.source === 'missevan') return '声音';
   return map[k] || k || '';
@@ -271,7 +287,10 @@ function compactDetail(source, st) {
   if (!st.detail) return source === 'all' ? `${store.items.length} 条` : '未启用';
   if (!st.accounts || st.accounts.length < 2) return String(st.detail);
   const live = st.accounts.filter((a) => a.live);
-  if (live.length) return '🔴 ' + live.map((a) => shortName(a.label)).join(' / ');
+  if (live.length) {
+    const names = live.map((account) => shortName(account.label));
+    return '🔴 ' + (sourceKeys(source).length > 1 ? [...new Set(names)] : names).join(' / ');
+  }
   const failed = st.accounts.filter((a) => a.ok === false);
   if (failed.length === st.accounts.length) return '全部失败';
   if (failed.length) return `待播 · ${st.accounts.length - failed.length}/${st.accounts.length} 正常`;
@@ -282,7 +301,34 @@ function shortName(label) {
   return t.length > 7 ? t.slice(0, 7) : t;
 }
 
-const statusOf = (src) => store.statuses.find((s) => s.source === src) || {};
+function statusOf(src) {
+  const keys = sourceKeys(src);
+  if (keys.length === 1) return store.statuses.find((status) => status.source === src) || {};
+  const statuses = keys.filter((key) => store.settings?.[key]?.enabled)
+    .map((key) => ({ ...(store.statuses.find((status) => status.source === key) || {}), source: key }));
+  const failed = statuses.some((status) => status.ok === false);
+  const next = statuses.map((status) => status.next).filter(Boolean);
+  return {
+    source: src, running: statuses.some((status) => status.running),
+    live: statuses.some((status) => status.live),
+    ok: failed ? false : statuses.length && statuses.every((status) => status.ok === true) ? true : null,
+    partial: failed && statuses.some((status) => status.ok === true || status.partial),
+    ts: Math.max(0, ...statuses.map((status) => status.ts || 0)),
+    next: next.length ? Math.min(...next) : 0,
+    detail: statuses.map((status) => `${SOURCE_META[status.source].label}：${status.detail || '未检查'}`).join(' · '),
+    hint: statuses.map((status) => status.hint).filter(Boolean).join(' · '),
+    accounts: statuses.flatMap((status) => (status.accounts || []).map((account) => ({
+      ...account, source: status.source, label: `${account.label || account.key} · ${SOURCE_META[status.source].label}`,
+    }))),
+  };
+}
+function historyOf(source) {
+  const keys = sourceKeys(source);
+  if (keys.length === 1) return store.history[source] || {};
+  const history = keys.find((key) => store.settings?.[key]?.enabled &&
+    (store.history[key]?.supported !== undefined ? store.history[key].supported : key === 'bilibiliDynamic'));
+  return history ? { supported: true, ...(store.history[history] || {}) } : {};
+}
 function dotClass(st) {
   if (!st.ts) return '';
   if (st.ok === false) return 'err';
@@ -300,7 +346,7 @@ function counts() {
 }
 /** 「已覆盖到 X」小字，只在支持回溯且有记录时出现 */
 function coverageBadge(source) {
-  const h = store.history && store.history[source];
+  const h = historyOf(source);
   if (!h || !h.supported) return '';
   const loading = store.loading[source];
   if (loading) return ' <i class="cov">回溯中…</i>';
@@ -414,7 +460,7 @@ function buildResyncControls() {
   bar.append(all, dyn, el('span', 'rslab', '天（只对本次生效，不写入设置）'));
   const srcs = el('div', 'rssrcs');
   srcs.id = 'resyncSrcs';
-  for (const key of Object.keys(SOURCE_META).filter((k) => k !== 'test')) {
+  for (const key of platformKeys()) {
     const b = el('button', 'btn tiny');
     b.dataset.rsrc = key;
     b.onclick = () => startResync(key);
@@ -455,12 +501,22 @@ function rsLiveTotals(L) {
 function rsProgressText() {
   const R = store.resync;
   if (!R.running) return '';
-  const keys = Object.keys(R.live || {});
+  const keys = [...new Set(Object.keys(R.live || {}).map(platformFor))];
   if (!keys.length) return `强制同步进行中 · ${rsLabel(R.scope)} · 近 ${R.days} 天：正在拉最新一页…`;
   return (
     `强制同步进行中 · 近 ${R.days} 天 · ` +
-    keys.map((s) => `${rsLabel(s)} 已抓取 ${R.live[s].fetched} 条 / 已翻页 ${R.live[s].pages}${R.live[s].added ? ` / 新增 ${R.live[s].added}` : ''}`).join('　丨　')
+    keys.map((source) => {
+      const progress = resyncProgress(source);
+      return `${rsLabel(source)} 已抓取 ${progress.fetched} 条 / 已翻页 ${progress.pages}${progress.added ? ` / 新增 ${progress.added}` : ''}`;
+    }).join('　丨　')
   );
+}
+function resyncProgress(source) {
+  const rows = sourceKeys(source).map((key) => store.resync.live[key]).filter(Boolean);
+  if (!rows.length) return null;
+  return rows.reduce((sum, row) => ({
+    fetched: sum.fetched + (row.fetched || 0), added: sum.added + (row.added || 0), pages: sum.pages + (row.pages || 0),
+  }), { fetched: 0, added: 0, pages: 0 });
 }
 function syncResyncControls() {
   const R = store.resync;
@@ -486,14 +542,16 @@ function syncResyncControls() {
   for (const b of document.querySelectorAll('[data-rsrc]')) {
     const key = b.dataset.rsrc;
     const meta = SOURCE_META[key] || { label: key, icon: '•' };
-    const L = R.live[key];
-    b.disabled = R.running || !avail;
+    const L = resyncProgress(key);
+    b.disabled = R.running || !avail || (key === 'bilibili' && !sourceEnabled(key));
     b.innerHTML = L
       ? `${meta.icon} ${esc(meta.label)} 抓取 ${L.fetched} / 翻页 ${L.pages}`
       : `${meta.icon} ${esc(meta.label)}`;
     b.title = avail ? `只重新同步「${meta.label}」近 ${rsRunDays()} 天：静默、不删除更早内容` : '预览模式不能强制同步';
   }
-  for (const b of document.querySelectorAll('[data-resync]')) b.disabled = R.running || !avail;
+  for (const b of document.querySelectorAll('[data-resync]')) {
+    b.disabled = R.running || !avail || (b.dataset.resync === 'bilibili' && !sourceEnabled('bilibili'));
+  }
   const prog = $('resyncProg');
   if (prog) {
     const t = rsProgressText();
@@ -505,12 +563,13 @@ function resyncDoneText() {
   const R = store.resync;
   const rows = R.results || [];
   const sum = (k) => rows.reduce((n, r) => n + (Number(r[k]) || 0), 0);
-  const bad = rows.filter((r) => !r.ok).map((r) => rsLabel(r.source));
+  const platforms = new Set(rows.map((row) => platformFor(row.source)));
+  const bad = new Set(rows.filter((row) => !row.ok).map((row) => platformFor(row.source)));
   const ms = R.ms || (R.started ? Date.now() - R.started : 0);
   return (
-    `强制同步完成 · 近 ${R.days || RS_DAYS()} 天 · ${rows.length} 个平台：` +
+    `强制同步完成 · 近 ${R.days || RS_DAYS()} 天 · ${platforms.size} 个平台：` +
     `新增 ${sum('added')} 条 · 刷新 ${sum('refreshed')} 条 · 抓取 ${sum('fetched')} 条（翻页 ${sum('pages')} 次）· 用时 ${fmtDur(ms)}` +
-    (bad.length ? ` · ${bad.length} 个来源没成功（说明见面板）` : '')
+    (bad.size ? ` · ${bad.size} 个平台存在失败分项（说明见面板）` : '')
   );
 }
 /** one sweep; guarded so a double-click cannot start two (they would race the cursors) */
@@ -1157,19 +1216,19 @@ function renderSources() {
   const c = counts();
   const rows = [
     { source: 'all', label: '全部来源', icon: '🎯', st: { ts: Date.now(), ok: true } },
-    ...Object.keys(SOURCE_META).filter((s) => s !== 'test').map((s) => ({ source: s, label: SOURCE_META[s].label, icon: SOURCE_META[s].icon, st: statusOf(s) })),
+    ...platformKeys().map((source) => ({ source, label: SOURCE_META[source].label, icon: SOURCE_META[source].icon, st: statusOf(source) })),
   ];
   for (const r of rows) {
     const li = el('li', 'src' + (store.source === r.source ? ' active' : ''));
-    const n = r.source === 'all' ? c.all : c[r.source] || 0;
-    const enabled = r.source === 'all' ? true : store.settings && store.settings[r.source] && store.settings[r.source].enabled;
+    const n = r.source === 'all' ? c.all : sourceKeys(r.source).reduce((sum, key) => sum + (c[key] || 0), 0);
+    const enabled = r.source === 'all' || sourceEnabled(r.source);
     li.innerHTML =
       `<span class="ic">${r.icon}</span><span class="nm"><b>${esc(r.label)}${enabled ? '' : ' <i style="color:var(--ink3)">·off</i>'}</b>` +
       `<span title="${esc(String(r.st.detail || ''))}">${esc(r.st.running ? '检查中…' : compactDetail(r.source, r.st))}${coverageBadge(r.source)}</span>` +
       (r.source === 'all' ? '' : `<span class="dot ${dotClass(r.st)}"></span>`) +
       `<span class="badge${n ? '' : ' zero'}">${n}</span>`;
     li.onclick = () => { store.source = r.source; showTab('feed'); renderSources(); renderFeed(); };
-    if (r.source !== 'all') {
+    if (r.source !== 'all' && (r.source !== 'bilibili' || historyOf(r.source).supported)) {
       li.oncontextmenu = (e) => { e.preventDefault(); pullOlder(r.source); };
       li.title = '右键/长按：载入更早的内容';
     }
@@ -1204,7 +1263,7 @@ function renderChips() {
 function visibleItems() {
   const q = store.query.trim().toLowerCase();
   return store.items.filter((i) => {
-    if (store.source !== 'all' && i.source !== store.source) return false;
+    if (store.source !== 'all' && !sourceKeys(store.source).includes(i.source)) return false;
     if (store.talent !== 'all' && (i.talent || i.extra?.talent) !== store.talent) return false;
     if (store.kind === 'live' && !String(i.kind).startsWith('live') && !i.live) return false;
     if (store.kind === 'post' && i.kind !== 'post') return false;
@@ -1248,10 +1307,10 @@ function historyFooter() {
   const wrap = el('div', 'histbar');
   const days = (store.settings && store.settings.general.backfillDays) || 7;
   let any = false;
-  for (const key of Object.keys(SOURCE_META).filter((k) => k !== 'test')) {
+  for (const key of platformKeys()) {
     const meta = SOURCE_META[key];
-    const h = store.history[key] || {};
-    const supported = h.supported !== undefined ? h.supported : ['bilibiliDynamic', 'youtube', 'twitter', 'qq'].includes(key);
+    const h = historyOf(key);
+    const supported = h.supported !== undefined ? h.supported : ['youtube', 'twitter', 'qq'].includes(key);
     if (!supported && !h.how) continue;
     any = true;
     const b = el('button', 'btn tiny');
@@ -1297,7 +1356,7 @@ function fallbackNode(it) {
 }
 function itemNode(it) {
   const meta = SOURCE_META[it.source] || { label: it.source, icon: '•', cls: '' };
-  const isVideoDescription = it.kind === 'video' && !(it.source === 'youtube' && it.extra?.via === 'history');
+  const isVideoDescription = it.kind === 'live_upcoming' || (it.kind === 'video' && !(it.source === 'youtube' && it.extra?.via === 'history'));
   const showText = it.text && !isVideoDescription;
   const mm = it.metrics || {};
   const chips = [];
@@ -1403,7 +1462,7 @@ function renderDiag() {
   const t = $('diagTable');
   t.innerHTML =
     '<tr><th>来源</th><th>状态</th><th>策略 / 说明</th><th>上次</th><th>下次</th><th></th></tr>' +
-    store.statuses
+    [...new Set(store.statuses.map((status) => platformFor(status.source)))].map(statusOf)
       .map((s) => {
         const m = SOURCE_META[s.source] || { label: s.label || s.source, icon: '•' };
         const subs =
@@ -1424,7 +1483,7 @@ function renderDiag() {
         <td class="s">${s.ts ? fmtCN(s.ts, true) : '—'}</td>
         <td class="s">${s.next ? Math.max(0, Math.round((s.next - Date.now()) / 1000)) + 's' : '—'}</td>
         <td><button class="btn tiny" data-check="${esc(s.source)}">检查</button>${
-          (store.history[s.source] && store.history[s.source].supported) ? ` <button class="btn tiny" data-older="${esc(s.source)}">${store.loading[s.source] ? '回溯中…' : '更早'}</button>` : ''
+          historyOf(s.source).supported ? ` <button class="btn tiny" data-older="${esc(s.source)}">${store.loading[s.source] ? '回溯中…' : '更早'}</button>` : ''
         } <button class="btn tiny" data-resync="${esc(s.source)}">同步</button></td></tr>`;
       })
       .join('');
@@ -1433,11 +1492,25 @@ function renderDiag() {
   });
   t.querySelectorAll('[data-resync]').forEach((b) => {
     b.onclick = () => startResync(b.dataset.resync);
-    b.disabled = store.resync.running || !api.resync;
+    b.disabled = store.resync.running || !api.resync || (b.dataset.resync === 'bilibili' && !sourceEnabled('bilibili'));
     b.title = '强制同步该平台近 ' + RS_DAYS() + ' 天（重新完整拉取，不弹通知、不删更早内容）';
   });
   t.querySelectorAll('[data-check]').forEach((b) => {
-    b.onclick = async () => { b.disabled = true; setStatus('检查 ' + b.dataset.check + ' …'); await api.check(b.dataset.check); await refreshAll(true); b.disabled = false; setStatus('就绪'); };
+    b.disabled = b.dataset.check === 'bilibili' && !sourceEnabled('bilibili');
+    b.onclick = async () => {
+      b.disabled = true;
+      setStatus('检查 ' + b.dataset.check + ' …');
+      try {
+        await api.check(b.dataset.check);
+        await refreshAll(true);
+        setStatus('就绪');
+      } catch (error) {
+        console.error('Platform check failed:', error);
+        setStatus('检查失败：' + error.message);
+      } finally {
+        b.disabled = false;
+      }
+    };
   });
   api.logTail().then((lines) => {
     $('log').textContent = (lines || []).map((l) => `${new Date(l.ts).toLocaleTimeString()} ${l.msg}`).join('\n') || '（暂无日志）';
@@ -1789,6 +1862,53 @@ function parseOverrides(text, mk) {
       return { ...mk(id, label), enabled: !off };
     });
 }
+function renderQqHousekeeping() {
+  const box = el('div', 'card');
+  box.style.padding = '10px';
+  const days = input('number', 30, { min: 1, step: 1, id: 'qqHousekeepDays' });
+  const older = el('button', 'btn', '按天数清理 QQ 消息');
+  older.id = 'qqHousekeepOlder';
+  const all = el('button', 'btn', '清空 QQ 消息');
+  all.id = 'qqHousekeepAll';
+  const feedback = el('div', 'hint');
+  const supported = typeof api.housekeepQQ === 'function';
+  older.disabled = all.disabled = !supported;
+  if (!supported) feedback.textContent = '当前运行环境不支持 QQ 清理，请重启更新后的桌面应用。';
+  const run = async (mode) => {
+    const value = Number(days.value);
+    if (mode === 'older' && (!Number.isSafeInteger(value) || value < 1)) {
+      setStatus('QQ 清理天数必须为正整数');
+      return;
+    }
+    const scope = mode === 'all' ? '全部未收藏的 QQ 消息' : `${value} 天前的未收藏 QQ 消息`;
+    if (!confirm(`确定删除${scope}？\n保留收藏记录，不影响其他来源。\nQQ 桥接和剪贴板消息无法通过重新同步恢复。`)) return;
+    older.disabled = all.disabled = true;
+    try {
+      const result = await api.housekeepQQ(mode === 'all' ? { mode } : { mode, days: value });
+      await refreshAll(true);
+      feedback.textContent = `已删除 ${result.removed} 条 QQ 消息，剩余 ${result.remaining} 条；保留 ${result.keptStarred} 条收藏记录` +
+        (result.keptUnknown ? `、${result.keptUnknown} 条时间未知记录` : '');
+      setStatus(feedback.textContent);
+    } catch (e) {
+      console.error('QQ housekeeping failed:', e);
+      feedback.textContent = 'QQ 清理失败：' + e.message;
+      setStatus(feedback.textContent);
+    } finally {
+      older.disabled = all.disabled = !supported;
+    }
+  };
+  older.onclick = () => run('older');
+  all.onclick = () => run('all');
+  box.append(
+    el('label', null, 'QQ 消息手动清理'),
+    field('删除多少天前的消息', days),
+    older, all,
+    el('div', 'hint', '仅清理所有 QQ 账号的本地记录，保留已有收藏标记。按天数清理会保留时间未知的消息；清空会删除这些消息。重新同步本身不会清空历史。'),
+    feedback
+  );
+  return box;
+}
+
 function renderSettings() {
   const s = store.settings;
   const host = $('settings');
@@ -1809,6 +1929,7 @@ function renderSettings() {
   const quietRow = sw('夜间免打扰', g.quietHours.enabled, '仅关键词命中的高优先级消息会突破免打扰');
   const trayRow = sw('关闭窗口后在托盘继续运行', g.minimizeToTray);
   const autoRow = sw('开机自动启动', g.autostart);
+  const cleanupRow = sw('跨日自动清理所有平台', g.autoCleanup !== false, '按本地自然日保留设置的同步天数（包含今天），收藏及时间未知的记录不删；错过午夜会在启动时补做');
   const testBtn = el('button', 'btn', '发送一条测试通知');
   testBtn.onclick = () => api.testNotify();
   const general = [
@@ -1825,7 +1946,7 @@ function renderSettings() {
       i.onchange = () => saveGeneral({ keywordAlerts: i.value.split(/[,，]/).map((x) => x.trim()).filter(Boolean) });
       return i;
     })(), '命中时即使在免打扰也会通知并在信息流中高亮'),
-    field('初次抓取 / 每次「载入更早」的天数', (() => {
+    field('同步最近 / 自动保留 / 每次「载入更早」的天数', (() => {
       const i = input('number', g.backfillDays || 7, { min: 1, max: 365 });
       i.onchange = async () => {
         await saveGeneral({ backfillDays: Number(i.value) || 7 });
@@ -1834,11 +1955,13 @@ function renderSettings() {
       };
       return i;
     })(), '默认 7 天。历史内容不会弹通知；点侧栏/信息流底部的「载入更早」再取同样天数'),
-    field('信息流保留条数', (() => {
+    cleanupRow.row,
+    field('旧式信息流保留条数', (() => {
       const i = input('number', g.maxItems, { min: 50, max: 5000, step: 50 });
+      i.disabled = g.autoCleanup !== false;
       i.onchange = () => saveGeneral({ maxItems: Number(i.value) });
       return i;
-    })()),
+    })(), '仅关闭自动按日清理时使用，避免条数上限在当天提前删除记录'),
     trayRow.row, autoRow.row, testBtn,
   ];
   quietRow.i.onchange = () => saveGeneral({ quietHours: { ...g.quietHours, enabled: quietRow.i.checked } });
@@ -1852,6 +1975,13 @@ function renderSettings() {
   endSilentRow.i.onchange = () => saveGeneral({ liveEndSilent: endSilentRow.i.checked });
   endQuietRow.i.onchange = () => saveGeneral({ liveEndQuietHours: endQuietRow.i.checked });
   trayRow.i.onchange = () => saveGeneral({ minimizeToTray: trayRow.i.checked });
+  cleanupRow.i.onchange = async () => {
+    if (cleanupRow.i.checked && !confirm(`开启后按本地自然日自动删除所有平台超过 ${g.backfillDays || 7} 天的记录（包含今天），保留收藏和时间未知的记录。QQ 本地记录删除后不能靠同步恢复。确认开启？`)) {
+      cleanupRow.i.checked = false;
+      return;
+    }
+    await saveGeneral({ autoCleanup: cleanupRow.i.checked });
+  };
   autoRow.i.onchange = async () => { await saveGeneral({ autostart: autoRow.i.checked }); api.autostart(autoRow.i.checked); };
 
   /* ---- X ---- */
@@ -1972,6 +2102,15 @@ function renderSettings() {
     ]),
     acc('⑤ Bilibili 动态', false, [
       bdOn.row,
+      field('抓取策略', (() => {
+        const sel = select(bd.strategy || 'auto', [
+          ['browser', '仅网页（不主动调用 API，推荐尝试）'],
+          ['auto', '自动（API 优先，网页备用）'],
+          ['api', '仅 API'],
+        ]);
+        sel.onchange = () => saveSource('bilibiliDynamic', { strategy: sel.value });
+        return sel;
+      })(), '仅网页需要桌面版内置浏览器；失败会明确报错，不回退到 API，也不调用历史 API。网页本身仍可能请求 B站接口。'),
       field('轮询间隔（秒）', (() => {
         const i = input('number', Math.round(bd.intervalMs / 1000), { min: 30 });
         i.onchange = () => saveSource('bilibiliDynamic', { intervalMs: Math.max(30000, Number(i.value) * 1000) });
@@ -2015,6 +2154,15 @@ function renderSettings() {
     ]),
     acc('⑥ Bilibili 直播', false, [
       blOn.row,
+      field('抓取策略', (() => {
+        const sel = select(bl.strategy || 'api', [
+          ['browser', '仅网页（不主动调用 API，推荐尝试）'],
+          ['auto', '自动（API 优先，网页备用）'],
+          ['api', '仅 API'],
+        ]);
+        sel.onchange = () => saveSource('bilibiliLive', { strategy: sel.value });
+        return sel;
+      })(), '与动态共用 B站登录会话；网页读取失败不会被当成下播。网页加载更重，可适当调长轮询间隔。'),
       field('直播间号覆盖（默认由监控名单派生；!前缀=停用）', (() => {
         const knownR = new Set((store.settings.talents || []).map((x) => String(x.biliRoom)));
         const i = input(
@@ -2301,6 +2449,7 @@ function renderSettings() {
         return box;
       })(),
       el('div', 'hint', '状态：' + (store.bridge.running ? `监听 127.0.0.1:${store.bridge.port}${store.bridge.stats ? ' · 已收到 ' + store.bridge.stats.received + ' 条' : ''}` : q.enabled ? '未监听（端口占用？）' : '未启用')),
+      renderQqHousekeeping(),
     ]),
     acc('⑨ MissEvan / 猫耳FM', false, [
       (() => {
@@ -2674,6 +2823,10 @@ function bind() {
     });
     // page-by-page resync progress: {phase:'start'|'page'|'done'}
     api.on('engine:resync', onResyncEvent);
+    api.on('engine:cleanup', (result) => {
+      if (result.ok === false) setStatus('自动清理失败：' + result.error);
+      else if (result.removed) setStatus(`跨日自动清理：删除 ${result.removed} 条，保留最近 ${result.days} 个自然日及收藏、时间未知的记录`);
+    });
     setInterval(() => { renderBar(); }, 5000);
     setInterval(() => { renderFeed(); }, 60000);
   }

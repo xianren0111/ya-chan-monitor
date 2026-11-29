@@ -14,8 +14,175 @@ const R = (f) => fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', f
 const css = R('styles.css');
 const appjs = R('app.js');
 const html = R('index.html');
+const platformHelpers = appjs.slice(appjs.indexOf('function sourceKeys('), appjs.indexOf('const fmtNum ='));
 
-function resyncControls() {
+test('Bilibili dynamic and live strategy controls persist browser-only mode independently', async () => {
+  const changes = [];
+  for (const [variable, source, initial] of [
+    ['bd', 'bilibiliDynamic', 'auto'], ['bl', 'bilibiliLive', 'api'],
+  ]) {
+    const start = appjs.indexOf(`const sel = select(${variable}.strategy`);
+    const end = appjs.indexOf('return sel;', start) + 'return sel;'.length;
+    const control = vm.runInNewContext(`(() => { ${appjs.slice(start, end)} })()`, {
+      [variable]: { strategy: initial },
+      select: (value, options) => ({ value, options }),
+      saveSource: async (key, patch) => changes.push({ key, patch: JSON.parse(JSON.stringify(patch)) }),
+    });
+    assert.equal(control.value, initial, 'existing strategy is not silently changed');
+    assert.ok(control.options.some(([value]) => value === 'browser'));
+    control.value = 'browser';
+    await control.onchange();
+    assert.deepEqual(changes.at(-1), { key: source, patch: { strategy: 'browser' } });
+  }
+});
+
+test('automatic cleanup can be disabled freely but enabling requires destructive-action confirmation', async () => {
+  const control = { checked: true };
+  const calls = [];
+  let confirmed = false;
+  let prompts = 0;
+  const context = vm.createContext({
+    cleanupRow: { i: control }, g: { backfillDays: 30 },
+    confirm: (message) => { prompts++; assert.ok(message.includes('30')); return confirmed; },
+    saveGeneral: async (patch) => calls.push(JSON.parse(JSON.stringify(patch))),
+  });
+  vm.runInContext(appjs.slice(appjs.indexOf('cleanupRow.i.onchange ='), appjs.indexOf('autoRow.i.onchange =')), context);
+  await control.onchange();
+  assert.equal(control.checked, false);
+  assert.equal(calls.length, 0);
+  confirmed = true;
+  control.checked = true;
+  await control.onchange();
+  assert.deepEqual(calls[0], { autoCleanup: true });
+  control.checked = false;
+  await control.onchange();
+  assert.deepEqual(calls[1], { autoCleanup: false });
+  assert.equal(prompts, 2, 'disabling never requires confirmation');
+});
+
+test('Bilibili platform combines sidebar counts and filtering while preserving subtype status and progress', () => {
+  const list = { innerHTML: '', children: [], appendChild(child) { this.children.push(child); } };
+  const state = {
+    source: 'bilibili', talent: 'all', kind: 'all', query: '',
+    settings: { bilibiliDynamic: { enabled: true }, bilibiliLive: { enabled: true } },
+    statuses: [
+      { source: 'bilibiliDynamic', ok: false, ts: 1, detail: 'Dynamic failed', accounts: [{ key: '1', label: 'Owner', ok: false }] },
+      { source: 'bilibiliLive', ok: true, ts: 2, live: true, detail: 'Live now', accounts: [{ key: '10', label: 'Owner', ok: true, live: true }] },
+    ],
+    items: [
+      { id: 'dynamic', source: 'bilibiliDynamic', kind: 'post' },
+      { id: 'live', source: 'bilibiliLive', kind: 'live_start', live: true },
+      { id: 'read', source: 'bilibiliDynamic', kind: 'video', read: true },
+      { id: 'other', source: 'youtube', kind: 'video' },
+    ],
+    history: { bilibiliDynamic: { supported: true } },
+    resync: { running: true, live: {
+      bilibiliDynamic: { fetched: 3, added: 2, pages: 1 }, bilibiliLive: { fetched: 1, added: 1, pages: 0 },
+    } },
+  };
+  const context = vm.createContext({
+    store: state, esc: String, $: () => list,
+    el: () => ({ innerHTML: '' }), showTab() {},
+    coverageBadge: () => '', compactDetail: (_source, status) => status.detail || '',
+  });
+  vm.runInContext(
+    appjs.slice(appjs.indexOf('const SOURCE_META ='), appjs.indexOf('const KINDS =')) +
+    platformHelpers +
+    appjs.slice(appjs.indexOf('function compactDetail('), appjs.indexOf('function statusOf(')) +
+    appjs.slice(appjs.indexOf('function statusOf('), appjs.indexOf('function counts(')) +
+    appjs.slice(appjs.indexOf('function counts('), appjs.indexOf('function coverageBadge(')) +
+    appjs.slice(appjs.indexOf('function renderSources('), appjs.indexOf('function talentOf(')) +
+    appjs.slice(appjs.indexOf('function visibleItems('), appjs.indexOf('function renderFeed(')) +
+    appjs.slice(appjs.indexOf('function resyncProgress('), appjs.indexOf('function syncResyncControls(')),
+    context
+  );
+  context.renderSources();
+  assert.equal(list.children.filter((node) => node.innerHTML.includes('<b>Bilibili')).length, 1);
+  const bili = list.children.find((node) => node.innerHTML.includes('<b>Bilibili'));
+  assert.ok(bili.innerHTML.includes('class="badge">2</span>'), 'unread dynamic and live rows are counted together');
+  assert.equal(context.visibleItems().length, 3);
+  state.kind = 'live';
+  assert.equal(context.visibleItems()[0].id, 'live');
+  const status = context.statusOf('bilibili');
+  assert.equal(status.partial, true, 'a failed subtype must remain visible alongside a healthy one');
+  assert.equal(status.live, true);
+  assert.equal(status.accounts.length, 2);
+  assert.ok(status.detail.includes('Dynamic failed') && status.detail.includes('Live now'));
+  assert.equal(context.resyncProgress('bilibili').fetched, 4);
+  state.statuses[0].accounts[0].live = true;
+  assert.equal(context.compactDetail('bilibili', context.statusOf('bilibili')), '🔴 Owner', 'the same person is not listed twice');
+  state.history = {};
+  assert.equal(context.historyOf('bilibili').supported, true, 'the WebView keeps the known dynamic history capability before coverage arrives');
+  state.settings.bilibiliDynamic.enabled = false;
+  assert.equal(context.statusOf('bilibili').ok, true, 'a disabled subtype must not mark the platform unhealthy');
+  assert.equal(context.historyOf('bilibili').supported, undefined);
+});
+
+test('upcoming cards display scheduled time instead of elapsed live duration', () => {
+  const context = vm.createContext({ esc: String, fmtCN: (value) => `Scheduled ${value}` });
+  vm.runInContext(appjs.slice(appjs.indexOf('function liveTimesHtml('), appjs.indexOf('function highlight(')), context);
+  const scheduled = Date.parse('2026-11-29T13:30:00+08:00');
+  const item = { kind: 'live_upcoming', live: false, extra: { scheduledStartTs: scheduled, startTs: scheduled - 60000, runningMin: 12 } };
+  assert.equal(context.kindLabel(item.kind, item), '直播预告');
+  assert.match(context.liveTimesHtml(item), new RegExp(`预定开播 Scheduled ${scheduled}`));
+  assert.ok(!/正在|已播/.test(context.liveTimesHtml(item)));
+  assert.match(context.liveTimesHtml({ ...item, extra: {} }), /开播时间待定/);
+});
+
+test('QQ housekeeping controls validate days, require confirmation and report failures', async () => {
+  const nodes = {};
+  const calls = [];
+  const statuses = [];
+  let confirmed = false;
+  let fail = false;
+  const node = (text) => ({ style: {}, textContent: text || '', append() {} });
+  const context = vm.createContext({
+    el: (_tag, _cls, text) => node(text),
+    input: (_type, value, attrs) => {
+      const input = { ...node(), ...attrs, value: String(value) };
+      nodes[attrs.id] = input;
+      return input;
+    },
+    field: (_label, input) => input,
+    confirm: () => confirmed,
+    setStatus: (text) => statuses.push(text),
+    refreshAll: async () => {},
+    console: { error() {} },
+    api: { housekeepQQ: async (options) => {
+      calls.push(JSON.parse(JSON.stringify(options)));
+      if (fail) throw new Error('fixture cleanup failure');
+      return { removed: 2, remaining: 1, keptStarred: 1, keptUnknown: 0 };
+    } },
+  });
+  const buttons = [];
+  context.el = (_tag, cls, text) => {
+    const n = node(text);
+    if (cls === 'btn') buttons.push(n);
+    return n;
+  };
+  vm.runInContext(appjs.slice(appjs.indexOf('function renderQqHousekeeping()'), appjs.indexOf('function renderSettings()')), context);
+  context.renderQqHousekeeping();
+  nodes.qqHousekeepDays.value = '0';
+  await buttons[0].onclick();
+  assert.equal(calls.length, 0);
+  assert.ok(statuses.at(-1).includes('正整数'));
+  nodes.qqHousekeepDays.value = '45';
+  await buttons[0].onclick();
+  assert.equal(calls.length, 0, 'cancelled confirmation must not delete');
+  confirmed = true;
+  await buttons[0].onclick();
+  assert.deepEqual(calls[0], { mode: 'older', days: 45 });
+  nodes.qqHousekeepDays.value = 'invalid';
+  await buttons[1].onclick();
+  assert.deepEqual(calls[1], { mode: 'all' }, 'clear-all does not depend on the day input');
+  fail = true;
+  await buttons[1].onclick();
+  assert.ok(statuses.at(-1).includes('fixture cleanup failure'));
+  assert.equal(buttons[0].disabled, false);
+  assert.equal(buttons[1].disabled, false);
+});
+
+function resyncControls(sources = { twitter: { icon: 'X', label: 'Twitter' } }) {
   const nodes = { resyncPanel: {} };
   const sourceButtons = [];
   const createNode = () => {
@@ -31,7 +198,7 @@ function resyncControls() {
   };
   const context = vm.createContext({
     store: state, api: { resync() {} },
-    SOURCE_META: { twitter: { icon: 'X', label: 'Twitter' } },
+    SOURCE_META: sources,
     $: (id) => nodes[id],
     el: createNode,
     input: (type, value, attrs) => Object.assign(createNode(), attrs, { value: String(value) }),
@@ -41,10 +208,37 @@ function resyncControls() {
       querySelectorAll: (selector) => selector === '[data-rsrc]' ? sourceButtons : [],
     },
   });
-  vm.runInContext(appjs.slice(appjs.indexOf('const RS_DAYS ='), appjs.indexOf('function resyncDoneText()')), context);
+  vm.runInContext(platformHelpers + appjs.slice(appjs.indexOf('const RS_DAYS ='), appjs.indexOf('function resyncDoneText()')), context);
   context.buildResyncControls();
   return { context, nodes, state, sourceButtons };
 }
+
+test('Bilibili has one sync entry and aggregates dynamic/live progress as one platform', () => {
+  const { context, state, sourceButtons } = resyncControls({
+    bilibili: { label: 'Bilibili', icon: 'B', sources: ['bilibiliDynamic', 'bilibiliLive'] },
+    bilibiliDynamic: { label: 'Dynamic', icon: 'D' },
+    bilibiliLive: { label: 'Live', icon: 'L' },
+    youtube: { label: 'YouTube', icon: 'Y' },
+  });
+  state.settings.bilibiliDynamic = { enabled: true };
+  state.settings.bilibiliLive = { enabled: true };
+  assert.deepEqual(sourceButtons.map((button) => button.dataset.rsrc), ['bilibili', 'youtube']);
+  state.resync.running = true;
+  state.resync.live = {
+    bilibiliDynamic: { fetched: 3, added: 2, pages: 1 },
+    bilibiliLive: { fetched: 1, added: 1, pages: 0 },
+  };
+  context.syncResyncControls();
+  assert.ok(sourceButtons[0].innerHTML.includes('抓取 4 / 翻页 1'));
+  assert.equal((context.rsProgressText().match(/Bilibili/g) || []).length, 1);
+  state.resync.results = [
+    { source: 'bilibiliDynamic', ok: true, fetched: 3, added: 2 },
+    { source: 'bilibiliLive', ok: true, fetched: 1, added: 1 },
+    { source: 'youtube', ok: true, fetched: 2, added: 2 },
+  ];
+  vm.runInContext(appjs.slice(appjs.indexOf('function resyncDoneText('), appjs.indexOf('async function startResync(')), context);
+  assert.ok(context.resyncDoneText().includes('2 个平台'));
+});
 
 test('resync input retains edits and immediately updates the button and requested days', () => {
   const { context, nodes, state, sourceButtons } = resyncControls();
@@ -138,6 +332,9 @@ test('video cards hide saved descriptions but keep posts, stream titles and hist
   assert.ok(!html.includes('class="itext'));
   assert.ok(html.includes('Stream archive') && html.includes(item.images[0]) && html.includes(item.url));
   assert.ok(html.includes('123'));
+  const upcoming = context.itemNode({ ...item, kind: 'live_upcoming', extra: { via: 'history' } }).innerHTML;
+  assert.ok(!upcoming.includes(item.text), 'preview descriptions remain hidden even after history refresh');
+  assert.ok(upcoming.includes('Stream timing'));
   for (const source of ['bilibiliDynamic', 'twitter']) {
     assert.ok(!context.itemNode({ ...item, source }).innerHTML.includes(item.text));
   }

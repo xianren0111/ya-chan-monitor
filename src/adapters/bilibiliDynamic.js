@@ -364,6 +364,9 @@ function fromApi(raw, account) {
  * 与 check() 共用签名与解析逻辑，因此不会引入第二种数据形状。
  */
 async function loadOlder(ctx) {
+  if (ctx.cfg.strategy === 'browser') {
+    return { unsupported: '仅网页模式不调用历史 API；只能同步网页当前显示的动态，不能保证覆盖完整时间窗口。' };
+  }
   const { account, state, http, log, win } = ctx;
   const mid = Number(account.mid || account.key);
   if (!mid) return { items: [], hasMore: false, error: 'missing mid' };
@@ -456,9 +459,10 @@ async function browserFetch(ctx, mid) {
     scroll: 2,
   });
   if (!res || res.error) throw new Error((res && res.error) || 'browser scrape failed');
+  if (!Array.isArray(res.out)) throw new Error('Bilibili dynamic page structure unavailable');
   if (!res.logged && !ctx.bilibiliCookies) ctx.note = '未登录 B 站，可能只显示部分动态';
   return (res.out || []).map((o) => ({
-    id: Number(o.id) || 0,
+    id_str: String(o.id || ''),
     __timeText: o.time || '',
     __href: o.href,
     type: /live\.bilibili/.test(o.href || '') ? 'DYNAMIC_TYPE_LIVE_RCMD' : 'DYNAMIC_TYPE_WORD',
@@ -486,6 +490,11 @@ module.exports = {
     let raws = [];
     let strategy = ctx.cfg.strategy || 'auto';
     let error = null;
+    if (strategy === 'browser' && !(browser && browser.available)) {
+      const err = new Error('Bilibili browser-only mode requires the desktop browser session');
+      err.hint = '请启用桌面版的内置浏览器会话，并登录 Bilibili。网页版、安卓和无界面模式暂不支持此策略；不会自动改用 API。';
+      throw err;
+    }
 
     let apiFailed = false;
     if (strategy !== 'browser') {
@@ -538,7 +547,9 @@ module.exports = {
     let hint = '';
     if (shapeChange) hint = '这是本程序的解析问题（B站返回了条目但字段变了），不是你的登录问题：请把「设置→诊断」的日志复制反馈，我们会尽快适配。';
     else if (error && error.risk) hint = `B站风控（code ${error.code || '-352'}）：已自动更换签名重试仍失败。请在「设置 → 浏览器会话」打开 Bilibili 并登录，或粘贴含 SESSDATA 的 Cookie。`;
-    else if (blocked) {
+    else if (blocked && ctx.cfg.strategy === 'browser') {
+      hint = '网页读取失败或没有可解析的动态；请在内置浏览器中确认页面可用并登录。仅网页模式不会自动调用 API。';
+    } else if (blocked) {
       hint = ctx.bilibiliHasAuth
         ? '已带登录 Cookie 仍拿不到内容：请核对 UID（要 space 页面地址里的数字 UID），或该账号动态是否被可见性限制。'
         : '未检测到 B 站登录 Cookie（SESSDATA）。请在「设置 → 浏览器会话」打开 Bilibili 并登录，或把浏览器 Cookie 粘贴到「Bilibili Cookie」里。';

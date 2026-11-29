@@ -12,6 +12,357 @@ const { Manager } = require('../src/core/manager');
 
 const DAY = 864e5;
 
+test('daily cleanup uses whole local days for every platform and persists once per day', (t) => {
+  const m = cleanupHarness(t);
+  let now = new Date('2026-11-29T13:29:00').getTime();
+  t.mock.method(Date, 'now', () => now);
+  const boundary = new Date('2026-11-23T00:00:00').getTime();
+  const sources = ['qq', 'bilibiliDynamic', 'bilibiliLive', 'youtube', 'twitter', 'missevan'];
+  m.items = [
+    ...sources.map((source) => mk(source, 'a', 'old', boundary - 1)),
+    ...sources.map((source, index) => mk(source, 'a', 'boundary-day', boundary + index * 3600000)),
+    { ...mk('qq', 'a', 'starred', boundary - DAY), star: true },
+    mk('youtube', 'a', 'unknown', 0),
+    mk('twitter', 'a', 'flagged-unknown', boundary - DAY, { timeUnknown: true }),
+    mk('missevan', 'a', 'today', now),
+  ];
+  m.state.seen = Object.fromEntries(m.items.map((item) => [item.id, now]));
+  const seen = JSON.stringify(m.state.seen);
+  m.stateFor('qq', 'a').lastMsgId = 'keep-cursor';
+  m.store.touch('items', m.items);
+  const result = m.housekeepDaily();
+  assert.equal(result.removed, 6);
+  assert.equal(result.keptStarred, 1);
+  assert.equal(result.keptUnknown, 2);
+  assert.equal(m.items.filter((item) => item.nativeId === 'boundary-day').length, 6, 'the entire cutoff day is retained');
+  assert.equal(JSON.stringify(m.state.seen), seen);
+  assert.equal(m.stateFor('qq', 'a').lastMsgId, 'keep-cursor');
+  m.store.flushNow();
+  assert.deepEqual(m.store.loadItems(), m.items, 'queued writes cannot resurrect deleted items');
+  assert.equal(m.store.loadState().dailyCleanup.day, '2026-11-29');
+  const restarted = new Manager({ dir: m.store.dir });
+  assert.equal(restarted.housekeepDaily().skipped, 'already-cleaned', 'restarts do not clean twice');
+  m.items.push(mk('qq', 'a', 'late-old-history', boundary - DAY));
+  now = new Date('2026-11-29T23:59:59.999').getTime();
+  assert.equal(m.housekeepDaily().skipped, 'already-cleaned');
+  assert.ok(m.items.some((item) => item.nativeId === 'late-old-history'));
+  now = new Date('2026-11-30T00:00:00').getTime();
+  assert.equal(m.housekeepDaily().removed, 7, 'only the next calendar day expires the previous cutoff day');
+  assert.equal(m.items.length, 4, 'starred, unknown and recent items survive');
+});
+
+test('daily cleanup waits for idle and uses saved sync days only on the next day', (t) => {
+  const m = cleanupHarness(t);
+  let now = new Date('2026-11-29T13:29:00').getTime();
+  t.mock.method(Date, 'now', () => now);
+  m.items = [mk('qq', 'a', 'old', new Date('2026-11-25T00:00:00').getTime())];
+  m.active.set('youtube', Promise.resolve());
+  assert.equal(m.housekeepDaily().skipped, 'busy');
+  assert.equal(m.state.dailyCleanup, undefined);
+  m.active.clear();
+  m.resyncJobs.add('bilibiliDynamic');
+  assert.equal(m.housekeepDaily().skipped, 'busy');
+  m.resyncJobs.clear();
+  assert.equal(m.housekeepDaily().removed, 0);
+  m.settings.general.backfillDays = 1;
+  assert.equal(m.housekeepDaily().skipped, 'already-cleaned', 'changing settings does not delete within the day');
+  now = new Date('2026-11-30T01:00:00').getTime();
+  assert.equal(m.housekeepDaily().removed, 1);
+  assert.equal(m.state.dailyCleanup.days, 1);
+});
+
+test('daily cleanup keeps the whole cutoff day across daylight-saving changes', (t) => {
+  const m = cleanupHarness(t);
+  const now = new Date('2026-11-02T13:29:00').getTime();
+  const boundary = new Date('2026-11-01T00:00:00').getTime();
+  t.mock.method(Date, 'now', () => now);
+  if (process.env.TZ === 'America/New_York') {
+    assert.equal(new Date('2026-11-02T00:00:00').getTime() - boundary, 25 * 3600000);
+  }
+  m.settings.general.backfillDays = 2;
+  m.items = [mk('qq', 'a', 'before', boundary - 1), mk('qq', 'a', 'midnight', boundary)];
+  assert.equal(m.housekeepDaily().removed, 1);
+  assert.equal(m.items[0].nativeId, 'midnight', 'a 25-hour calendar day must not lose its first hour');
+});
+
+test('daily retention prevents count limits and ordinary writes from deleting items within the day', (t) => {
+  const m = cleanupHarness(t);
+  m.settings.general.maxItems = 2;
+  m.accept(Array.from({ length: 5 }, (_, i) => mk('qq', 'a', String(i), Date.now())), 'qq', false);
+  assert.equal(m.items.length, 5);
+  m.markRead([]);
+  m.store.flushNow();
+  assert.equal(m.store.loadItems().length, 5, 'normal persistence does not silently truncate the archive');
+  m.settings.general.autoCleanup = false;
+  m.accept([mk('qq', 'a', 'sixth', Date.now())], 'qq', true);
+  assert.equal(m.items.length, 2, 'legacy count limits remain available when daily cleanup is disabled');
+  assert.equal(m.housekeepDaily().skipped, 'disabled');
+});
+
+test('daily cleanup restores items after checkpoint failure and retries without claiming success', (t) => {
+  const m = cleanupHarness(t);
+  m.items = [mk('qq', 'a', 'old', Date.now() - 30 * DAY), mk('twitter', 'a', 'recent', Date.now())];
+  const original = m.items;
+  m.store.replaceItems(original);
+  const save = m.store.replaceState.bind(m.store);
+  let fail = true;
+  t.mock.method(m.store, 'replaceState', (state) => {
+    if (fail) throw new Error('fixture checkpoint failure');
+    save(state);
+  });
+  assert.match(m.runDailyCleanup().error, /checkpoint failure/);
+  assert.equal(m.items, original);
+  assert.deepEqual(m.store.loadItems(), original);
+  assert.equal(m.state.dailyCleanup, undefined);
+  fail = false;
+  assert.equal(m.housekeepDaily().removed, 1);
+  assert.ok(m.store.loadState().dailyCleanup.day);
+});
+
+test('daily cleanup runs at startup, catches a missed midnight and stops its timer', (t) => {
+  const m = cleanupHarness(t);
+  let now = new Date('2026-11-29T13:29:00').getTime();
+  t.mock.method(Date, 'now', () => now);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  t.mock.method(m, 'enabledSources', () => []);
+  t.mock.method(m, 'reschedule', () => {});
+  m.settings.general.backfillDays = 1;
+  m.items = [mk('qq', 'a', 'yesterday', new Date('2026-11-28T23:59:00').getTime())];
+  try {
+    m.start();
+    assert.equal(m.items.length, 0, 'startup catches up before polling starts');
+    m.items.push(mk('qq', 'a', 'today', now));
+    t.mock.timers.tick(60000);
+    assert.equal(m.items.length, 1);
+    now = new Date('2026-11-30T09:00:00').getTime();
+    t.mock.timers.tick(60000);
+    assert.equal(m.items.length, 0, 'wake-up after midnight catches up once');
+    m.items.push(mk('qq', 'a', 'next-day', now));
+    m.stop();
+    now = new Date('2026-12-01T09:00:00').getTime();
+    t.mock.timers.tick(60000);
+    assert.equal(m.items.length, 1, 'stop cancels automatic cleanup');
+  } finally {
+    m.stop();
+  }
+});
+
+test('YouTube preview correction preserves read/star and alerts only on the actual start', (t) => {
+  const m = cleanupHarness(t);
+  const now = Date.now();
+  const video = { ...mk('youtube', 'channel', 'stream', now), kind: 'video', title: 'A stream' };
+  m.accept([video], 'youtube', true);
+  m.items[0].star = true;
+  const upcoming = { ...video, kind: 'live_upcoming', live: false, extra: {
+    broadcastStatus: 'upcoming', scheduledStartTs: now + 3600000,
+  } };
+  assert.equal(m.accept([upcoming], 'youtube', false).length, 0);
+  assert.equal(m.items.length, 1);
+  assert.equal(m.items[0].kind, 'live_upcoming');
+  assert.equal(m.items[0].read, true);
+  assert.equal(m.items[0].star, true);
+  upcoming.extra.scheduledStartTs += 3600000;
+  assert.equal(m.accept([upcoming], 'youtube', false).length, 0, 'a schedule change must not resend the preview');
+  assert.equal(m.items[0].extra.scheduledStartTs, upcoming.extra.scheduledStartTs);
+  assert.equal(m.items[0].read, true);
+  assert.equal(m.items[0].star, true);
+  m.mergeItem(video, 'youtube');
+  assert.equal(m.items[0].kind, 'live_upcoming', 'unverified history cannot overwrite a confirmed preview');
+  const live = { ...video, kind: 'live_start', live: true, extra: { broadcastStatus: 'live', startTs: now } };
+  assert.equal(m.accept([live], 'youtube', false).length, 1);
+  assert.equal(m.items.length, 1);
+  assert.equal(m.items[0].kind, 'live_start');
+  assert.equal(m.items[0].star, true);
+  assert.equal(m.items[0].read, false);
+  assert.equal(m.accept([live], 'youtube', false).length, 0);
+  m.store.touch('items', m.items);
+  m.store.flushNow();
+  assert.equal(m.store.loadItems()[0].kind, 'live_start');
+});
+
+function cleanupHarness(t) {
+  const m = harness();
+  t.after(() => {
+    m.store.flushNow();
+    fs.rmSync(m.store.dir, { recursive: true, force: true });
+  });
+  return m;
+}
+
+test('Bilibili shares three task slots, reserves live capacity and prioritizes queued live work', async (t) => {
+  const m = cleanupHarness(t);
+  const started = [];
+  const releases = new Map();
+  let releaseAll;
+  const all = new Promise((resolve) => { releaseAll = resolve; });
+  let active = 0;
+  let dynamic = 0;
+  let peak = 0;
+  let dynamicPeak = 0;
+  const task = (source, id) => m.runPlatformTask(source, async () => {
+    started.push(id);
+    peak = Math.max(peak, ++active);
+    if (source === 'bilibiliDynamic') dynamicPeak = Math.max(dynamicPeak, ++dynamic);
+    const individual = new Promise((resolve) => releases.set(id, resolve));
+    await Promise.race([all, individual]);
+    active--;
+    if (source === 'bilibiliDynamic') dynamic--;
+  });
+  const jobs = [
+    task('bilibiliDynamic', 'd1'), task('bilibiliDynamic', 'd2'), task('bilibiliDynamic', 'd3'),
+    task('bilibiliLive', 'l1'), task('bilibiliLive', 'l2'),
+  ];
+  try {
+    assert.deepEqual(started, ['d1', 'd2', 'l1'], 'a live check starts while dynamic work is queued');
+    assert.equal(await m.runPlatformTask('youtube', async () => 'free'), 'free', 'other sites are not blocked');
+    releases.get('d1')();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(started, ['d1', 'd2', 'l1', 'l2'], 'queued live work takes the next slot before d3');
+    assert.equal(peak, 3);
+    assert.equal(dynamicPeak, 2);
+  } finally {
+    releaseAll();
+    await Promise.all(jobs);
+  }
+  await assert.rejects(m.runPlatformTask('bilibiliDynamic', async () => { throw new Error('fixture task failure'); }), /fixture task failure/);
+  assert.equal(await m.runPlatformTask('bilibiliDynamic', async () => 'recovered'), 'recovered', 'failed tasks release their slot');
+});
+
+test('grouped Bilibili checks keep both sources and archived flags without exceeding the shared limit', async (t) => {
+  const m = cleanupHarness(t);
+  let active = 0;
+  let peak = 0;
+  const check = async ({ source, account }) => {
+    peak = Math.max(peak, ++active);
+    await new Promise((resolve) => setImmediate(resolve));
+    active--;
+    return { ok: true, items: [{ ...mk(source, account.key, 'post', Date.now()), kind: source === 'bilibiliLive' ? 'live_start' : 'post' }] };
+  };
+  t.mock.method(m.adapter('bilibiliDynamic'), 'check', check);
+  t.mock.method(m.adapter('bilibiliLive'), 'check', check);
+  t.mock.method(m.adapter('bilibiliDynamic'), 'loadOlder', async () => ({ items: [], hasMore: false }));
+  m.settings.bilibiliDynamic = { enabled: true, intervalMs: 60000, accounts: ['1', '2', '3'].map((key) => ({ key })) };
+  m.settings.bilibiliLive = { enabled: true, intervalMs: 15000, accounts: ['10', '20'].map((key) => ({ key })) };
+  await m.check('bilibili', { initial: true });
+  assert.equal(peak, 3);
+  assert.equal(m.feed({ source: 'bilibili' }).length, 5);
+  assert.equal(m.feed({ source: 'bilibiliDynamic' }).length, 3);
+  assert.equal(m.feed({ source: 'bilibiliLive' }).length, 2);
+  m.items[0].star = true;
+  const before = JSON.stringify(m.items);
+  m.feed({ source: 'bilibili', kind: 'live' });
+  assert.equal(JSON.stringify(m.items), before, 'grouping does not migrate or mutate saved rows');
+  assert.equal(m.settings.bilibiliDynamic.intervalMs, 60000);
+  assert.equal(m.settings.bilibiliLive.intervalMs, 15000);
+  m.settings.bilibiliDynamic.enabled = false;
+  const liveOnly = await m.check('bilibili', { initial: true });
+  assert.equal(liveOnly.results.length, 1, 'disabled subtypes stay disabled');
+});
+
+test('grouped Bilibili resync prevents overlapping subtype sweeps and history pulls only dynamic', async (t) => {
+  const m = cleanupHarness(t);
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const calls = [];
+  const check = async ({ source, account }) => {
+    calls.push(source);
+    await gate;
+    return { ok: true, items: [mk(source, account.key, 'row', Date.now())] };
+  };
+  t.mock.method(m.adapter('bilibiliDynamic'), 'check', check);
+  t.mock.method(m.adapter('bilibiliLive'), 'check', check);
+  let historyCalls = 0;
+  t.mock.method(m.adapter('bilibiliDynamic'), 'loadOlder', async ({ account }) => {
+    historyCalls++;
+    return { items: [mk('bilibiliDynamic', account.key, 'older', Date.now() - DAY)], hasMore: false };
+  });
+  m.settings.bilibiliDynamic = { enabled: true, intervalMs: 0, accounts: [{ key: '1' }] };
+  m.settings.bilibiliLive = { enabled: true, intervalMs: 0, accounts: [{ key: '10' }] };
+  const sweep = m.resync('bilibili', { days: 7 });
+  try {
+    assert.equal((await m.resync('bilibiliDynamic')).pending, true);
+    assert.equal((await m.check('bilibiliDynamic')).skipped, 'resync');
+  } finally {
+    release();
+  }
+  const report = await sweep;
+  assert.deepEqual(report.results.map((row) => row.source), ['bilibiliDynamic', 'bilibiliLive']);
+  assert.deepEqual(calls, ['bilibiliDynamic', 'bilibiliLive']);
+  assert.equal(m.resyncJobs.size, 0);
+  assert.ok(historyCalls > 0, 'forced sync used the dynamic history path');
+  historyCalls = 0;
+  const older = await m.loadOlder('bilibili');
+  assert.equal(older.ok, true);
+  assert.equal(historyCalls, 1, 'the grouped history entry does not try unsupported live history');
+});
+
+test('QQ housekeeping removes only older unstarred messages and persists without stale queued writes', (t) => {
+  const m = cleanupHarness(t);
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  m.items = [
+    mk('qq', 'a', 'old', now - 31 * DAY),
+    mk('qq', 'b', 'boundary', now - 30 * DAY),
+    { ...mk('qq', 'a', 'saved', now - 100 * DAY), star: true },
+    mk('qq', 'b', 'unknown', 0),
+    mk('qq', 'b', 'flagged-unknown', now - 100 * DAY, { timeUnknown: true }),
+    mk('twitter', 'u', 'unrelated', now - 100 * DAY),
+  ];
+  const original = m.items;
+  m.state.seen = Object.fromEntries(original.map((item) => [item.id, now]));
+  const stateBefore = JSON.stringify(m.state);
+  const settingsBefore = JSON.stringify(m.settings);
+  m.store.touch('items', original);
+  const result = m.housekeepQQ({ mode: 'older', days: 30 });
+  assert.deepEqual(result, { removed: 1, keptStarred: 1, keptUnknown: 2, remaining: 4 });
+  assert.ok(!m.items.some((item) => item.nativeId === 'old'));
+  assert.ok(m.items.includes(original[5]), 'other sources are untouched');
+  assert.equal(JSON.stringify(m.state), stateBefore, 'dedupe and account state are retained');
+  assert.equal(JSON.stringify(m.settings), settingsBefore);
+  assert.deepEqual(m.store.loadItems(), m.items, 'saved immediately');
+  m.store.flushNow();
+  assert.deepEqual(m.store.loadItems(), m.items, 'queued writes cannot restore removed messages');
+});
+
+test('QQ housekeeping clear-all preserves starred records but removes undated QQ messages', (t) => {
+  const m = cleanupHarness(t);
+  m.items = [
+    mk('qq', 'a', 'new', Date.now()),
+    mk('qq', 'b', 'unknown', 0),
+    { ...mk('qq', 'b', 'saved', 0), star: true },
+    mk('youtube', 'c', 'video', Date.now()),
+  ];
+  const result = m.housekeepQQ({ mode: 'all' });
+  assert.deepEqual(result, { removed: 2, keptStarred: 1, keptUnknown: 0, remaining: 1 });
+  assert.deepEqual(m.items.map((item) => item.nativeId), ['saved', 'video']);
+  assert.deepEqual(m.store.loadItems(), m.items);
+});
+
+test('QQ housekeeping rejects invalid options and concurrent sync without changing messages', (t) => {
+  const m = cleanupHarness(t);
+  m.items = [mk('qq', 'a', 'old', Date.now() - 100 * DAY)];
+  const original = m.items;
+  for (const options of [null, {}, { mode: 'invalid' }, ...[0, -1, 1.5, NaN, Infinity, '30'].map((days) => ({ mode: 'older', days }))]) {
+    assert.throws(() => m.housekeepQQ(options));
+    assert.equal(m.items, original);
+  }
+  m.resyncing.add('qq');
+  assert.throws(() => m.housekeepQQ({ mode: 'all' }), /sync is running/);
+  assert.equal(m.items, original);
+  assert.ok(m.logBuffer.some((line) => line.level === 'error' && line.msg.includes('Housekeeping failed')));
+});
+
+test('QQ housekeeping write failure is reported and does not remove in-memory messages', (t) => {
+  const m = cleanupHarness(t);
+  m.items = [mk('qq', 'a', 'old', Date.now() - 100 * DAY)];
+  m.store.saveItems(m.items);
+  const original = m.items;
+  t.mock.method(m.store, 'replaceItems', () => { throw new Error('fixture write failure'); });
+  assert.throws(() => m.housekeepQQ({ mode: 'all' }), /fixture write failure/);
+  assert.equal(m.items, original);
+  assert.deepEqual(m.store.loadItems(), original);
+});
+
 function harness() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yw-resync-'));
   const m = new Manager({ dir, browser: { available: false }, onEvent: () => {} });

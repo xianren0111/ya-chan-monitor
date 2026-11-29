@@ -23,6 +23,7 @@ const DEFAULTS = {
     density: 'comfortable', // 'comfortable' | 'compact'
     // 初次抓取回溯天数；每次「载入更早」再往前提同样天数
     backfillDays: 7,
+    autoCleanup: true,
     historyChunkDays: 0, // 0 = 与 backfillDays 相同
     historyAutoPull: false, // 自动补历史（默认仅手动点击时）
   },
@@ -52,6 +53,7 @@ const DEFAULTS = {
   bilibiliLive: {
     enabled: true,
     intervalMs: 45000,
+    strategy: 'api', // api | auto | browser
     accounts: [],
   },
   youtube: {
@@ -228,6 +230,7 @@ function normalize(user) {
   cfg.telegram.allowChats = (cfg.telegram.allowChats || []).map(String).filter((x) => /^-?\d{2,22}$/.test(x));
 
   cfg.general.backfillDays = clampDays(cfg.general.backfillDays);
+  cfg.general.autoCleanup = cfg.general.autoCleanup !== false;
   cfg.general.theme = ['light', 'dark', 'sys'].includes(cfg.general.theme) ? cfg.general.theme : 'light';
   cfg.general.fontScale = Math.max(85, Math.min(180, Math.round(Number(cfg.general.fontScale) || 110)));
   cfg.general.density = cfg.general.density === 'compact' ? 'compact' : 'comfortable';

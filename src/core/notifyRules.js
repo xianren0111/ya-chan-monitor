@@ -60,6 +60,7 @@ function titleFor(item) {
     return `⏹ 已下播 · ${who}${line ? `（${line.replace(/^本场 /, '').replace(/^结束 /, '')}）` : ''}`;
   }
   if (item.kind === 'live_update') return `📣 直播信息更新 · ${who}`;
+  if (item.kind === 'live_upcoming') return `📅 直播预告 · ${who}`;
   if (item.kind === 'video') return `▶️ 新视频 · ${who}`;
   if (item.source === 'twitter') return `𝕏 新推文 · ${who}`;
   if (item.source === 'bilibiliDynamic') return `📝 B站动态 · ${who}`;

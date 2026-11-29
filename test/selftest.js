@@ -888,6 +888,93 @@ test('webStore: a large feed is chunked and reassembled; stale shards are cleare
   assert.equal(new WebStore({ backend: ls }).loadItems().length, 1, 'no stale shards left');
 });
 
+test('webStore: QQ housekeeping restores a failed write and prevents queued message resurrection', () => {
+  const { WebStore } = require('../src/web/webStore');
+  const ls = fakeLS();
+  const store = new WebStore({ backend: ls });
+  store.CHUNK = 64;
+  const m = new Manager({ store });
+  m.items = [
+    makeItem({ source: 'qq', nativeId: 'old', text: 'old message'.repeat(10) }),
+    { ...makeItem({ source: 'qq', nativeId: 'saved', text: 'saved message'.repeat(10) }), star: true },
+  ];
+  store.saveItems(m.items);
+  store.flushNow();
+  const original = m.items;
+  const setItem = ls.setItem;
+  let fail = true;
+  ls.setItem = (key, value) => {
+    if (fail && key === 'yachan:items:1') {
+      fail = false;
+      throw new Error('fixture quota exceeded');
+    }
+    setItem(key, value);
+  };
+  assert.throws(() => m.housekeepQQ({ mode: 'all' }), /quota exceeded/);
+  assert.equal(m.items, original);
+  assert.deepEqual(store.loadItems(), original, 'failed chunked write restores the persisted archive');
+  store.touch('items', original);
+  assert.equal(m.housekeepQQ({ mode: 'all' }).removed, 1);
+  assert.deepEqual(store.loadItems(), m.items, 'replacement is immediately durable');
+  store.flushNow();
+  assert.deepEqual(store.loadItems(), m.items, 'old pending data cannot return');
+});
+
+test('webStore: daily cleanup restores a failed checkpoint and persists the day across restarts', () => {
+  const { WebStore } = require('../src/web/webStore');
+  const ls = fakeLS();
+  const store = new WebStore({ backend: ls });
+  store.CHUNK = 64;
+  const m = new Manager({ store });
+  m.items = [makeItem({ source: 'qq', nativeId: 'old', ts: Date.now() - 30 * 864e5 }),
+    { ...makeItem({ source: 'youtube', nativeId: 'saved', ts: Date.now() - 30 * 864e5 }), star: true }];
+  const original = m.items;
+  store.replaceItems(original);
+  store.replaceState(m.state);
+  const set = ls.setItem;
+  let fail = true;
+  ls.setItem = (key, value) => {
+    if (fail && key === 'yachan:state:1') {
+      fail = false;
+      throw new Error('fixture checkpoint quota');
+    }
+    set(key, value);
+  };
+  assert.throws(() => m.housekeepDaily(), /checkpoint quota/);
+  assert.equal(m.items, original);
+  assert.deepEqual(store.loadItems(), original);
+  assert.equal(store.loadState().dailyCleanup, undefined);
+  store.touch('items', original);
+  store.touch('state', m.state);
+  assert.equal(m.housekeepDaily().removed, 1);
+  store.flushNow();
+  assert.equal(store.loadItems().length, 1);
+  const restarted = new Manager({ store: new WebStore({ backend: ls }) });
+  assert.equal(restarted.housekeepDaily().skipped, 'already-cleaned');
+  assert.equal(restarted.items[0].star, true);
+});
+
+test('web engine: daily cleanup refreshes the feed without creating a phantom notification item', () => {
+  const { createEngine } = require('../src/web/engine');
+  const { WebStore } = require('../src/web/webStore');
+  const e = createEngine({ store: new WebStore({ backend: fakeLS() }) });
+  const feed = [];
+  const status = [];
+  const cleanup = [];
+  e.on('feed', (event) => feed.push(event));
+  e.on('status', (event) => status.push(event));
+  e.on('engine:cleanup', (event) => cleanup.push(event));
+  e.manager.items = [makeItem({ source: 'qq', nativeId: 'old', ts: Date.now() - 30 * 864e5 })];
+  assert.equal(e.manager.runDailyCleanup().removed, 1);
+  assert.equal(feed.length, 0, 'cleanup results and logs are not social posts');
+  assert.equal(status.length, 1);
+  assert.equal(status[0].source, 'all');
+  assert.equal(cleanup.length, 1);
+  assert.equal(cleanup[0].ok, true);
+  assert.equal(e.manager.runDailyCleanup().skipped, 'already-cleaned');
+  assert.equal(cleanup.length, 1);
+});
+
 test('web engine: end-to-end with the web backend and an injected http client', async () => {
   const { createEngine } = require('../src/web/engine');
   const { WebStore } = require('../src/web/webStore');
