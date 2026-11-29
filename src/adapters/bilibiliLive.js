@@ -103,39 +103,49 @@ module.exports = {
     const live = Number(info.live_status) === 1;
     const wasLive = !!state.live;
     const items = [];
+    const now = Date.now();
+    const reportedStart = normTs(cnTime(info.live_time));
+    const platformStart = reportedStart && reportedStart <= now + 90000 ? reportedStart : 0;
+    const previousStart = normTs(cnTime(state.snapshot?.liveTime)) ||
+      normTs(cnTime(String(state.liveStartSig || '').split('|').pop()));
+    const newSession = live && (!wasLive || !!(platformStart && previousStart && platformStart !== previousStart));
+    if (live && (newSession || !state.liveSessionId)) {
+      state.liveSessionId = newSession ? platformStart || now : state.liveStartTs || platformStart || now;
+    }
+    if (newSession) state.liveStartTs = platformStart || now;
+    let liveStartItem = null;
 
-    if (live && state.liveStartSig !== liveSig(info)) {
-      // started (or title changed while live)
-      const already = state.liveStartSig;
-      const item = makeItem({
+    if (live) {
+      liveStartItem = makeItem({
         source: SOURCE,
         accountId: String(room),
         accountLabel: account.label || `B站直播间 ${room}`,
-        id: `${SOURCE}:${room}:${already ? 'upd' : 'start'}:${state.liveStartSig || 'x'}`,
-        kind: already ? 'live_update' : 'live_start',
-        title: already ? '直播标题更新' : '🔴 B站开播了！',
+        id: `${SOURCE}:${room}:start:${state.liveSessionId}`,
+        kind: 'live_start',
+        title: '🔴 B站开播了！',
         text: info.title || '',
         url: `https://live.bilibili.com/${room}`,
         author: account.label || 'やーちゃん',
         avatar: cover,
         images: [cover].filter(Boolean),
-        // B站 returns Beijing wall time; the old `+ 'Z'` made every start 8h late in the
-        // future (20:37 rendered as 04:37 next day, tagged 预约中)
-        ts: (() => {
-          const t0 = cnTime(info.live_time);
-          const now = Date.now();
-          if (!t0) return now;
-          // a stamp in the future is clock skew, not a scheduled stream
-          return t0 > now + 90000 ? now : t0;
-        })(),
+        ts: platformStart || state.liveStartTs || now,
         live: true,
         nativeId: String(room),
         metrics: { online: Number(info.online) || 0, followers: Number(info.attention) || 0 },
-        extra: { area: info.area_name, parentArea: info.parent_area_name, liveTime: info.live_time, startTs: cnTime(info.live_time) || Date.now(), startSource: info.live_time ? 'platform' : 'observed', runningMin: Math.max(0, Math.round((Date.now() - (cnTime(info.live_time) || Date.now())) / 60000)), pollDelayMin: state.lastPollAt ? Math.max(0, Math.round((Date.now() - state.lastPollAt) / 60000)) : null },
+        extra: { area: info.area_name, parentArea: info.parent_area_name, liveTime: info.live_time, startTs: platformStart || state.liveStartTs || now, startSource: platformStart ? 'platform' : 'observed', currentLive: true, runningMin: Math.max(0, Math.round((now - (platformStart || state.liveStartTs || now)) / 60000)), pollDelayMin: prevPollAt ? Math.max(0, Math.round((now - prevPollAt) / 60000)) : null },
       });
+    }
+    if (live && (newSession || state.liveStartSig !== liveSig(info))) {
+      const already = !newSession && !!state.liveStartSig;
+      const item = already ? makeItem({
+        ...liveStartItem,
+        id: `${SOURCE}:${room}:upd:${state.liveSessionId}:${now}:${encodeURIComponent(liveSig(info))}`,
+        kind: 'live_update',
+        title: '直播标题更新',
+      }) : liveStartItem;
       items.push(item);
       if (!already) {
-        const started = cnTime(info.live_time) || Date.now();
+        const started = platformStart || state.liveStartTs || now;
         const delayMin = Math.max(0, Math.round((Date.now() - started) / 60000));
         state.lastStart = started;
         state.lastDelayMin = delayMin;
@@ -143,7 +153,7 @@ module.exports = {
         log && log(`${SOURCE} room ${room} is LIVE (platform start ${info.live_time || '?'}, detected after ${delayMin} min${state.lastPollAt ? `, ${Math.max(0, Math.round((Date.now() - state.lastPollAt) / 60000))} min since last poll` : ', first detection'})`);
       }
       state.startedAt = already ? state.startedAt : Date.now();
-      state.lastStart = cnTime(info.live_time) || Date.now();
+      state.lastStart = platformStart || state.liveStartTs || now;
       state.liveStartSig = liveSig(info);
     } else if (!live && wasLive) {
       items.push(
@@ -194,6 +204,7 @@ module.exports = {
       state.liveStartSig = null;
       state.startedAt = null;
       state.liveStartTs = null;
+      state.liveSessionId = null;
       state.lastEnd = Date.now();
       log && log(`${SOURCE} room ${room} ended`);
     }
@@ -201,7 +212,7 @@ module.exports = {
     if (live) state.lastSeenLiveAt = Date.now();
     if (live && cover) state.lastCover = cover;
     state.live = live;
-    state.liveStartTs = live ? state.liveStartTs || cnTime(info.live_time) || Date.now() : null;
+    state.liveStartTs = live ? platformStart || state.liveStartTs || now : null;
     state.lastTitle = info.title;
     state.snapshot = {
       live,
@@ -217,6 +228,7 @@ module.exports = {
     };
     return {
       items,
+      liveStartItem,
       ok: true,
       strategy,
       live,

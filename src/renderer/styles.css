@@ -116,6 +116,22 @@ button,input,select,textarea{font-family:inherit}
 .trow .thead{display:flex;align-items:center;gap:9px;margin-bottom:9px}
 .trow .thead img{width:30px;height:30px;border-radius:50%;object-fit:cover;background:#12242f;border:1px solid var(--line2)}
 .trow .thead b{font-size:13px}
+.trow>summary{cursor:pointer;list-style:none;margin:0}
+.trow>summary::-webkit-details-marker{display:none}
+.trow .thead input,.trow .thead img{flex:none}
+.talent-overview{flex:1;min-width:0;overflow-wrap:anywhere}
+.talent-overview b,.talent-platforms{display:block}
+.talent-platforms{font-size:11.5px;line-height:1.5;color:var(--ink2)}
+.talent-caret{flex:none;font-size:11.5px;color:var(--ink2)}
+.trow[open] .talent-caret{color:var(--glass)}
+.talent-editor{margin-top:12px}
+.trow .who{margin:0 0 10px;text-align:left;overflow-wrap:anywhere}
+.trow .tgrid{grid-template-columns:repeat(auto-fit,minmax(min(140px,100%),1fr))}
+.trow .field{min-width:0}
+.trow .field input,.trow .field textarea{width:100%;min-width:0}
+.talent-groups{grid-column:1/-1}
+.talent-tools{display:flex;flex-direction:column;gap:6px;margin-bottom:10px}
+.talent-tools input{width:100%;min-width:0;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink)}
 .trow .who{margin-left:auto;font:11px var(--mono);color:var(--ink3);text-align:right}
 .tgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
 .chip{padding:6px 11px;border-radius:999px;border:1px solid var(--line);background:#0d1e28;color:var(--ink2);cursor:pointer;font-size:12px}
@@ -156,14 +172,17 @@ mark{background:#4a3a10;color:var(--amber);padding:0 2px;border-radius:3px}
 .hint{color:var(--ink3);font-size:12px}
 
 /* ---------- live board ---------- */
-.live-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(258px,1fr));gap:12px;margin-bottom:14px}
-.lcard{border:1px solid var(--line);border-radius:var(--r);padding:13px;background:linear-gradient(180deg,#10222d,#0b1922)}
+.live-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(258px,100%),1fr));gap:12px;margin-bottom:14px}
+.lcard{min-width:0;overflow-wrap:anywhere;border:1px solid var(--line);border-radius:var(--r);padding:13px;background:linear-gradient(180deg,#10222d,#0b1922)}
 .lcard.live{border-color:#ff5f6d66;background:linear-gradient(180deg,#26131b,#12141c)}
-.lcard .row{display:flex;align-items:center;gap:8px;margin-bottom:8px}
-.lcard .st{font:700 10.5px var(--mono);letter-spacing:.1em;padding:3px 7px;border-radius:6px;background:#1d2f3f;color:var(--ink3)}
+.lcard .live-head{display:flex;align-items:flex-start;gap:8px;margin-bottom:6px}
+.lcard .live-name{flex:1;min-width:0;font-size:calc(var(--fs,15.5px) * .9);line-height:1.5}
+.lcard .live-status{font-size:calc(var(--fs,15.5px) * .82);line-height:1.5;color:var(--ink2);margin-bottom:8px}
+.lcard .st{flex:none;white-space:nowrap;font:700 10.5px var(--mono);letter-spacing:.1em;padding:3px 7px;border-radius:6px;background:#1d2f3f;color:var(--ink3)}
 .lcard.live .st{background:var(--coral);color:#1a0004}
-.lcard h4{margin:0 0 5px;font-size:13.5px;line-height:1.4}
-.lcard .meta{font:600 11.5px var(--mono);color:var(--ink3)}
+.lcard h4{margin:0 0 5px;font-size:13.5px;line-height:1.5}
+.lcard .meta{font:500 calc(var(--fs,15.5px) * .82)/1.5 var(--jp);color:var(--ink2)}
+.lcard .livetimes{font-size:calc(var(--fs,15.5px) * .8);color:var(--ink2)}
 .lcard a{color:var(--glass);text-decoration:none;font-size:12px}
 
 /* ---------- tables / diag ---------- */
@@ -179,7 +198,7 @@ mark{background:#4a3a10;color:var(--amber);padding:0 2px;border-radius:3px}
   font:11.5px/1.65 var(--mono);color:var(--ink2);white-space:pre-wrap;margin:0}
 
 /* ---------- settings ---------- */
-.settings{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px}
+.settings{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:12px}
 .field{display:flex;flex-direction:column;gap:5px;margin-bottom:10px}
 .field label{font-size:11.5px;color:var(--ink3);letter-spacing:.04em}
 .field input,.field select,.field textarea{background:#0b1c26;border:1px solid var(--line);color:var(--ink);padding:8px 10px;border-radius:8px;font-size:12.5px}

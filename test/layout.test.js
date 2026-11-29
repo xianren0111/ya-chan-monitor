@@ -16,6 +16,73 @@ const appjs = R('app.js');
 const html = R('index.html');
 const platformHelpers = appjs.slice(appjs.indexOf('function sourceKeys('), appjs.indexOf('const fmtNum ='));
 
+test('watch-list summaries refresh names, platform coverage, disabled state and searchable IDs after edits', () => {
+  const name = {}, platforms = {}, classes = {};
+  const row = {
+    dataset: {}, querySelector: (selector) => selector === '.talent-name' ? name : platforms,
+    classList: { toggle: (key, value) => { classes[key] = value; } },
+  };
+  const context = vm.createContext({ row, person: { key: 'kanoa', name: 'Kanoa', biliRoom: 22529843, enabled: true } });
+  vm.runInContext(appjs.slice(appjs.indexOf('function refreshTalentRow('), appjs.indexOf('function tInput(')) + '\nrefreshTalentRow(row, person);', context);
+  assert.equal(name.textContent, 'Kanoa');
+  assert.equal(platforms.textContent, 'Bilibili');
+  assert.ok(row.dataset.searchText.includes('22529843'));
+  context.person = { key: 'kanoa', name: 'Edited', enabled: false, xHandles: ['SomeHandle'], qqGroups: ['GroupName'] };
+  vm.runInContext('refreshTalentRow(row, person);', context);
+  assert.equal(name.textContent, 'Edited');
+  assert.ok(platforms.textContent.includes('已停用'));
+  assert.equal(classes.off, true);
+  assert.ok(row.dataset.searchText.includes('somehandle'));
+  assert.ok(row.dataset.searchText.includes('groupname'));
+});
+
+test('feed timestamps retain absolute and unknown times without relative age suffixes', () => {
+  const start = appjs.indexOf('<header class="ihead">', appjs.indexOf('rail + `<header'));
+  const header = appjs.slice(start, appjs.indexOf('</header>', start) + '</header>'.length);
+  for (const unknown of [false, true]) {
+    const html = vm.runInNewContext('`' + header + '`', {
+      it: { ts: 1, kind: 'post', extra: { timeUnknown: unknown } },
+      meta: { cls: 'bili', icon: '', label: 'Bilibili' }, esc: String,
+      kindLabel: () => 'Post', whoHtml: () => 'Kanoa',
+      fmtDateTime: () => '2026-11-29 16:59', fmtShort: () => '2026-11-29 16:59',
+      rel: () => { throw new Error('relative age must not be rendered'); },
+    });
+    assert.ok(html.includes(unknown ? '时间未知' : '2026-11-29 16:59'));
+    assert.doesNotMatch(html, /<i>/);
+  }
+});
+
+test('live board separates identity, state and timestamps without hiding long text or duplicating names', () => {
+  const cards = [];
+  const links = [];
+  const label = '卡诺娅Kanoa · 直播 22529843';
+  const context = vm.createContext({
+    store: {
+      settings: { talents: [{ key: 'kanoa' }, { key: 'other' }] },
+      live: [
+        { label, talent: 'kanoa', live: true, title: 'LongUnbrokenStreamTitle'.repeat(8), detail: '游戏 · 测试', startedAt: 1, lastSeenLiveAt: 2, url: 'https://live.bilibili.com/22529843' },
+        { label: 'Ended', live: false, lastStart: 3, lastEnd: 4 },
+        { label: 'Unknown start', live: false, lastEnd: 5 },
+      ],
+    },
+    $: () => ({ innerHTML: '', appendChild: (card) => cards.push(card) }),
+    el: () => { const link = {}; return { innerHTML: '', querySelector: () => link }; },
+    esc: (text) => String(text), fmtNum: String, fmtCN: (time) => `time-${time}`,
+    talentName: () => '卡诺娅Kanoa', api: { openExternal: (url) => links.push(url) },
+  });
+  vm.runInContext(appjs.slice(appjs.indexOf('function renderLive()'), appjs.indexOf('function renderDiag()')) + '\nrenderLive();', context);
+  assert.equal(cards[0].innerHTML.split(label).length - 1, 1);
+  assert.match(cards[0].innerHTML, /class="live-name"/);
+  assert.match(cards[0].innerHTML, /class="live-status"/);
+  assert.doesNotMatch(cards[0].innerHTML, /class="when"/);
+  assert.match(cards[0].innerHTML, /<div>开播：time-1<\/div><div>最后确认：time-2<\/div>/);
+  assert.match(cards[1].innerHTML, /上次开播：time-3<\/div><div>上次结束：time-4/);
+  assert.match(cards[2].innerHTML, /上次开播：时间未知/);
+  assert.doesNotMatch(cards[2].innerHTML, /尚未开播/);
+  cards[0].querySelector('a').onclick({ preventDefault() {} });
+  assert.deepEqual(links, ['https://live.bilibili.com/22529843']);
+});
+
 test('Bilibili dynamic and live strategy controls persist browser-only mode independently', async () => {
   const changes = [];
   for (const [variable, source, initial] of [

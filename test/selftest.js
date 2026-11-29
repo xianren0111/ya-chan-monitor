@@ -975,6 +975,29 @@ test('web engine: daily cleanup refreshes the feed without creating a phantom no
   assert.equal(cleanup.length, 1);
 });
 
+test('web engine: a current Kanoa stream triggers one real notification without phantom status items', async () => {
+  const { createEngine } = require('../src/web/engine');
+  const { WebStore } = require('../src/web/webStore');
+  const notifications = [];
+  const feed = [];
+  const liveTime = new Date(Date.now() - 2 * 3600000 + 480 * 60000).toISOString().slice(0, 19).replace('T', ' ');
+  const e = createEngine({
+    store: new WebStore({ backend: fakeLS() }),
+    http: async () => ({ status: 200, json: { code: 0, data: { live_status: 1, title: 'Kanoa', live_time: liveTime } } }),
+    onNotify: (item) => notifications.push(item),
+  });
+  e.manager.settings.bilibiliLive = { enabled: true, intervalMs: 0, accounts: [{ key: '22529843' }] };
+  e.on('feed', (event) => feed.push(event));
+  await e.manager.check('bilibiliLive', { initial: true });
+  await e.manager.check('bilibiliLive');
+  await e.manager.resync('bilibiliLive');
+  e.stop();
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].kind, 'live_start');
+  assert.equal(feed.length, 1, 'items/status/resync events must not masquerade as new social posts');
+  assert.equal(feed[0].item.accountId, '22529843');
+});
+
 test('web engine: end-to-end with the web backend and an injected http client', async () => {
   const { createEngine } = require('../src/web/engine');
   const { WebStore } = require('../src/web/webStore');

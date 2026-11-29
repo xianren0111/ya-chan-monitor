@@ -1385,7 +1385,7 @@ function itemNode(it) {
          it.extra && it.extra.timeUnknown
            ? '⏱ 时间未知'
            : (it.extra && it.extra.tsApprox ? '≈' : '') + esc(fmtShort(it.ts))
-       }${it.extra && it.extra.timeUnknown ? '' : `<i>${esc(rel(it.ts))}</i>`}</span>
+       }</span>
      </header>
      ${it.title ? `<h3 class="ititle">${highlight(it.title)}</h3>` : ''}
      ${showText ? `<div class="itext clip">${postTextHtml(it)}</div>` : ''}
@@ -1440,16 +1440,16 @@ function renderLive() {
     const mins = r.startedAt ? Math.max(1, Math.round((Date.now() - r.startedAt) / 60000)) : 0;
     const c = el('div', 'lcard' + (r.live ? ' live' : ''));
     c.innerHTML =
-      `<div class="row"><span class="st">${r.live ? 'LIVE' : '待播'}</span>
-        <b style="font-size:12.5px">${esc(r.label)}</b>${r.talent && (store.settings?.talents || []).length > 1 ? `<span class="when">${esc(talentName({ talent: r.talent }))}</span>` : ''}
-        <span class="when">${r.live ? `直播中 · 已播 ${mins} 分` : r.lastEnd ? '已结束' : '未开播'}</span></div>
+      `<div class="live-head"><span class="st">${r.live ? 'LIVE' : '待播'}</span>
+        <b class="live-name">${esc(r.label)}</b></div>
+       <div class="live-status">${r.live ? `直播中 · 已播 ${mins} 分钟` : r.lastEnd ? '已结束' : '未开播'}</div>
        <h4>${esc(r.title || '（无标题）')}</h4>
        <div class="meta">${esc(r.detail || '')}${r.online ? ' · 人气 ' + fmtNum(r.online) : ''}</div>
       <div class="livetimes">${
         r.live
-          ? `🕒 开播 ${r.startedAt ? fmtCN(r.startedAt, true) : '（时间未知）'}${r.lastSeenLiveAt ? ` · 最后确认 ${fmtCN(r.lastSeenLiveAt, true)}` : ''}`
-          : r.lastStart
-          ? `上次直播 ${fmtCN(r.lastStart, true)} – ${r.lastEnd ? fmtCN(r.lastEnd, true) : '结束时间未知（当时程序未运行）'}`
+          ? `<div>开播：${r.startedAt ? fmtCN(r.startedAt, true) : '时间未知'}</div>${r.lastSeenLiveAt ? `<div>最后确认：${fmtCN(r.lastSeenLiveAt, true)}</div>` : ''}`
+          : r.lastStart || r.lastEnd
+          ? `<div>上次开播：${r.lastStart ? fmtCN(r.lastStart, true) : '时间未知'}</div><div>上次结束：${r.lastEnd ? fmtCN(r.lastEnd, true) : '时间未知（当时程序未运行）'}</div>`
           : '尚未开播'
       }</div>
        <div style="margin-top:8px"><a href="${esc(r.url)}">进入 ↗</a></div>`;
@@ -1598,6 +1598,24 @@ function renderAppearanceGroup() {
 }
 
 /* ---------------------------- watch-list editor ---------------------------- */
+const talentEditor = { openKey: null, query: '' };
+function refreshTalentRow(row, t) {
+  row.querySelector('.talent-name').textContent = t.name || t.key;
+  row.querySelector('.talent-platforms').textContent = [
+    t.enabled === false ? '已停用' : '',
+    t.biliUid || t.biliRoom ? 'Bilibili' : '',
+    (t.xHandles || []).length ? 'X' : '',
+    t.youtubeHandle || t.youtubeChannelId ? 'YouTube' : '',
+    t.qqChannel || (t.qqGroups || []).length ? 'QQ' : '',
+    t.missEvanId || t.missEvanRoom ? '猫耳FM' : '',
+  ].filter(Boolean).join(' · ') || '尚未配置平台';
+  row.classList.toggle('off', t.enabled === false);
+  row.dataset.searchText = [
+    t.key, t.name, t.biliUid, t.biliRoom, t.missEvanId, t.missEvanRoom,
+    t.youtubeHandle, t.youtubeChannelId, t.qqChannel,
+    ...(t.xHandles || []), ...(t.qqGroups || []),
+  ].filter(Boolean).join(' ').toLowerCase();
+}
 function tInput(t, key, type, ph, labelText) {
   const i = input(type, t[key] == null ? '' : t[key], { placeholder: ph || '' });
   i.onchange = () => {
@@ -1609,6 +1627,9 @@ function tInput(t, key, type, ph, labelText) {
 function patchTalent(key, patch) {
   const list = (store.settings.talents || []).map((x) => (x.key === key ? { ...x, ...patch } : x));
   store.settings.talents = list.map((x) => (x.key === key ? { ...x, ...patch } : x));
+  for (const row of document.querySelectorAll('.trow[data-talent-key]')) {
+    if (row.dataset.talentKey === key) refreshTalentRow(row, list.find((t) => t.key === key));
+  }
   api.setSettings({ talents: list });
   setStatus(`已更新 ${patch.name || key}`);
   renderSources();
@@ -1616,14 +1637,27 @@ function patchTalent(key, patch) {
 function renderTalentsGroup() {
   const ts = store.settings.talents || [];
   const body = [];
+  const rows = [];
   for (const t of ts) {
     const id = store.identities[t.key];
-    const row = el('div', 'trow' + (t.enabled === false ? ' off' : ''));
+    const row = el('details', 'trow' + (t.enabled === false ? ' off' : ''));
+    row.dataset.talentKey = t.key;
+    row.open = talentEditor.openKey === t.key;
+    rows.push(row);
+    row.ontoggle = () => {
+      if (!row.isConnected) return;
+      if (row.open) {
+        talentEditor.openKey = t.key;
+        rows.forEach((other) => { if (other !== row) other.open = false; });
+      } else if (talentEditor.openKey === t.key) talentEditor.openKey = null;
+    };
     const on = el('input');
     on.type = 'checkbox';
     on.checked = t.enabled !== false;
+    on.setAttribute('aria-label', `监控 ${t.name || t.key}`);
+    on.onclick = (event) => event.stopPropagation();
     on.onchange = () => patchTalent(t.key, { enabled: on.checked });
-    row.innerHTML = `<div class="thead"></div>`;
+    row.innerHTML = `<summary class="thead"></summary>`;
     const head = row.querySelector('.thead');
     head.append(on);
     if (id && id.face) {
@@ -1632,8 +1666,11 @@ function renderTalentsGroup() {
       img.addEventListener('error', () => img.remove());
       head.append(img);
     }
-    head.append(el('b', null, esc(t.name || t.key)));
-    head.append(
+    const overview = el('span', 'talent-overview');
+    overview.append(el('b', 'talent-name'), el('span', 'talent-platforms'));
+    head.append(overview, el('span', 'talent-caret', '设置 ▾'));
+    refreshTalentRow(row, t);
+    const identity =
       el(
         'span',
         'who',
@@ -1642,14 +1679,13 @@ function renderTalentsGroup() {
             ? `✔ ${esc(id.uname || '')}${id.roomUid && id.roomMatchesUid ? ' · 房间归属一致' : id.roomUid && !id.roomMatchesUid ? ' · ⚠ 房间 uid ' + id.roomUid : ''}`
             : '⚠ ' + esc(id.error || id.roomError || id.nameError || '无法验证')
           : ''
-      )
-    );
+      );
     const grid = el('div', 'tgrid');
     grid.append(
       tInput(t, 'name', 'text', '艺名', '名称'),
       tInput(t, 'biliUid', 'number', '空间 UID', 'B站 UID (空间动态)'),
       tInput(t, 'missEvanId', 'number', '37680929', '猫耳FM 主页 id'),
-      tInput(t, 'missEvanRoom', 'number', '869215180', '猫耳直播间 id（fm.missevan.com/live/ 后面的数字）'),
+      tInput(t, 'missEvanRoom', 'number', '869215180', '猫耳直播间 ID'),
       tInput(t, 'biliRoom', 'number', '直播间号', 'B站直播间'),
       field(
         'X 用户名（逗号分隔）',
@@ -1667,6 +1703,7 @@ function renderTalentsGroup() {
         i.style.minHeight = '48px';
         i.onchange = () => patchTalent(t.key, { qqGroups: i.value.split('\n').map((x) => x.trim()).filter(Boolean) });
         const f = field('QQ 群名（每行一个，用于把群消息归到此人）', i, '复制消息时按群名判断归属；例：Ya酱笑声护理协会');
+        f.classList.add('talent-groups');
         return f;
       })()
     );
@@ -1674,7 +1711,8 @@ function renderTalentsGroup() {
     btn.onclick = async () => {
       btn.disabled = true;
       btn.textContent = '验证中…';
-      const r = api.inspectTalent ? await api.inspectTalent(t) : { ok: false, error: 'preview mode' };
+      const person = store.settings.talents.find((x) => x.key === t.key);
+      const r = api.inspectTalent ? await api.inspectTalent(person) : { ok: false, error: 'preview mode' };
       store.identities[t.key] = r;
       btn.disabled = false;
       btn.textContent = '验证身份';
@@ -1685,7 +1723,8 @@ function renderTalentsGroup() {
     hy.onclick = async () => {
       hy.disabled = true;
       hy.textContent = '查询中…';
-      const r = api.hydrateTalent ? await api.hydrateTalent(t) : { ok: false, error: '预览模式' };
+      const person = store.settings.talents.find((x) => x.key === t.key);
+      const r = api.hydrateTalent ? await api.hydrateTalent(person) : { ok: false, error: '预览模式' };
       hy.disabled = false;
       hy.textContent = '自动补全（UID→房间/名称）';
       if (r.ok) {
@@ -1705,6 +1744,7 @@ function renderTalentsGroup() {
     del.onclick = async () => {
       const list = (store.settings.talents || []).filter((x) => x.key !== t.key);
       store.settings.talents = list;
+      if (talentEditor.openKey === t.key) talentEditor.openKey = null;
       await api.setSettings({ talents: list });
       renderSettings();
       renderSources();
@@ -1713,9 +1753,30 @@ function renderTalentsGroup() {
     const acts = el('div', 'row2');
     acts.style.marginTop = '8px';
     acts.append(btn, hy, del);
-    row.append(grid, acts);
+    const editor = el('div', 'talent-editor');
+    if (id) editor.append(identity);
+    editor.append(grid, acts);
+    row.append(editor);
     body.push(row);
   }
+  const search = input('search', talentEditor.query, { placeholder: '搜索名称、UID、房间号或账号', 'aria-label': '搜索监控人员' });
+  const count = el('span', 'hint');
+  count.setAttribute('aria-live', 'polite');
+  const filter = () => {
+    talentEditor.query = search.value;
+    const query = search.value.trim().toLowerCase();
+    let visible = 0;
+    rows.forEach((row) => {
+      row.hidden = !row.dataset.searchText.includes(query);
+      if (!row.hidden) visible++;
+    });
+    count.textContent = `显示 ${visible} / ${ts.length} 人；点击人员展开设置`;
+  };
+  search.oninput = filter;
+  filter();
+  const tools = el('div', 'talent-tools');
+  tools.append(search, count);
+  body.unshift(tools);
   /* ---- paste-to-add ---- */
   const box = input('textarea', '', { placeholder: '粘贴任意链接：\nhttps://space.bilibili.com/688053738/dynamic\nhttps://live.bilibili.com/22529843\nhttps://x.com/some_vtuber\nhttps://www.youtube.com/@SomeChannel\n或者只写数字 UID / 房间号（会自动判断是空间还是直播间）' });
   box.style.minHeight = '74px';
@@ -1736,6 +1797,8 @@ function renderTalentsGroup() {
       return;
     }
     store.settings.talents = res.talents;
+    talentEditor.openKey = res.row.key;
+    talentEditor.query = '';
     box.value = '';
     out.innerHTML =
       `<span style="color:var(--glass)">✔ ${res.updated ? '已更新' : '已添加'} ${esc(res.row.name)}</span> ` +
@@ -1776,6 +1839,8 @@ function renderTalentsGroup() {
       if (!Array.isArray(list) || !list.length) throw new Error('没找到名单数组');
       await api.setSettings({ talents: list });
       store.settings.talents = list;
+      talentEditor.openKey = null;
+      talentEditor.query = '';
       renderSettings();
       renderSources();
       setStatus(`已导入 ${list.length} 位人员`);
@@ -1790,11 +1855,13 @@ function renderTalentsGroup() {
     const key = 'talent' + (Date.now() % 1000);
     const list = [...(store.settings.talents || []), { key, name: '新艺名', enabled: false, biliUid: '', biliRoom: '', xHandles: [], youtubeHandle: '', qqChannel: '' }];
     store.settings.talents = list;
+    talentEditor.openKey = key;
+    talentEditor.query = '';
     await api.setSettings({ talents: list });
     renderSettings();
   };
-  body.unshift(adder);
-  body.push(add, ioRow);
+  const addPanel = acc('添加 / 导入人员', !ts.length, [adder, add, ioRow]);
+  body.push(addPanel);
   body.push(
     el(
       'div',

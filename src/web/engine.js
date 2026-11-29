@@ -203,12 +203,13 @@ function createEngine({ onNotify, http, store } = {}) {
 
   function onEvent(kind, payload) {
     if (kind === 'log') return;
-    if (kind === 'feed:cleared') { emit('engine:status', payload); return; }
+    if (['feed:cleared', 'status', 'items'].includes(kind)) { emit('engine:status', payload); return; }
     if (kind === 'cleanup') { emit('engine:cleanup', payload); return; }
-    if (kind === 'item:new') deliver(payload);
     // resync progress goes out on the channel the desktop host uses, so app.js
     // can watch page-by-page counts the same way in both builds
-    if (kind === 'resync') emit('engine:resync', payload);
+    if (kind === 'resync') { emit('engine:resync', payload); return; }
+    if (kind !== 'item:new') return;
+    deliver(payload);
     emit('feed:new', { item: payload, notify: true, urgent: String(payload.kind || '').startsWith('live') });
   }
 

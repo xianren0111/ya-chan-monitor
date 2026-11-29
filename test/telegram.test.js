@@ -606,6 +606,87 @@ test('generated card upload failures are reported without claiming success', asy
   assert.ok(logs.some((msg) => msg.includes('rejected')));
 });
 
+test('live image cards download the cover and include its bytes for both bot and forwarding field shapes', async () => {
+  const jpeg = Buffer.concat([Buffer.from([255, 216, 255, 224]), Buffer.alloc(1500, 7)]);
+  for (const fields of [{ image: 'https://img.example/cover.jpg' }, { images: ['https://img.example/cover.jpg'] }]) {
+    let rendered;
+    const calls = [];
+    const bot = new TelegramBot({
+      getConfig: () => ({ forward: { telegramToken: 'TOK', telegramChat: '42' } }),
+      renderCard: async (input) => { rendered = input; return { buffer: Uint8Array.from([137, 80]), type: 'image/png' }; },
+      http: async (url, opts) => {
+        calls.push({ url, opts });
+        return url.includes('img.example')
+          ? { ok: true, status: 200, body: jpeg.buffer.slice(jpeg.byteOffset, jpeg.byteOffset + jpeg.byteLength), headers: { 'content-type': 'image/jpeg' } }
+          : { ok: true, status: 200, json: { ok: true } };
+      },
+    });
+    assert.equal((await bot.sendAlert({ ...fields, kind: 'live_start', text: 'Kanoa' })).mode, 'card');
+    assert.equal(rendered.coverDataUrl, `data:image/jpeg;base64,${jpeg.toString('base64')}`);
+    assert.equal(calls.length, 2, 'one CDN download and one combined Telegram photo');
+    assert.equal(calls[0].opts.raw, true);
+    assert.match(calls[1].url, /sendPhoto$/);
+  }
+});
+
+test('an unavailable live cover is logged but does not block the information card', async () => {
+  const logs = [];
+  const bot = new TelegramBot({
+    getConfig: () => ({ forward: { telegramToken: 'TOK', telegramChat: '42' } }),
+    renderCard: async (fields) => {
+      assert.equal(fields.coverDataUrl, undefined);
+      return { buffer: Uint8Array.from([137, 80]), type: 'image/png' };
+    },
+    http: async (url) => url.includes('img.example') ? { ok: false, status: 403 } : { ok: true, status: 200, json: { ok: true } },
+    log: (message) => logs.push(message),
+  });
+  assert.equal((await bot.sendAlert({ kind: 'live_start', image: 'https://img.example/cover.jpg' })).ok, true);
+  assert.ok(logs.some((message) => /cover unavailable/.test(message)));
+});
+
+test('serialized card rendering fits the cover above the body and falls back explicitly on decoding failure', async () => {
+  const vm = require('node:vm');
+  const { drawCard, renderCardData } = require('../src/core/telegramCard');
+  for (const fail of [false, true]) {
+    const draws = [];
+    const texts = [];
+    const canvas = {
+      getContext: () => ({
+        measureText: (text) => ({ width: text.length * 20 }), fillRect() {},
+        fillText: (text, x, y) => texts.push({ text, y }),
+        drawImage: (image, x, y, w, h) => draws.push({ x, y, w, h }),
+      }),
+      toDataURL: () => 'data:image/png;base64,AA==',
+    };
+    class Image {
+      naturalWidth = 1600;
+      naturalHeight = 900;
+      set src(value) {
+        if (value) queueMicrotask(() => fail ? this.onerror() : this.onload());
+      }
+    }
+    const result = await vm.runInNewContext(`(() => {
+      const drawCard = ${drawCard.toString()};
+      return (${renderCardData.toString()})(data);
+    })()`, {
+      Image, setTimeout, clearTimeout, document: { createElement: () => canvas },
+      data: { heading: '开播', body: 'Kanoa', coverDataUrl: 'data:image/png;base64,AA==' },
+    });
+    assert.equal(result.dataUrl, 'data:image/png;base64,AA==');
+    if (fail) {
+      assert.match(result.coverError, /decoding failed/);
+      assert.equal(draws.length, 0);
+    } else {
+      assert.equal(result.coverError, '');
+      assert.equal(draws.length, 1);
+      const cover = draws[0];
+      assert.equal(cover.w / cover.h, 1600 / 900, 'the cover is not cropped or stretched');
+      assert.ok(cover.x >= 48 && cover.x + cover.w <= 852);
+      assert.ok(texts.find((line) => line.text === 'Kanoa').y >= cover.y + cover.h, 'text must not overlap the cover');
+    }
+  }
+});
+
 test('generated card delivery retries and saves a migrated group id', async () => {
   const chats = [];
   let saved;

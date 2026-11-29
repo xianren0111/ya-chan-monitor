@@ -510,6 +510,7 @@ class Manager {
         const entry = { key: account.key, label: account.label || account.key, talent: account.talent || null };
         try {
           let res = await this.runPlatformTask(source, () => a.check(ctx));
+          if (source === 'bilibiliLive') res = this.withPendingLiveStart(res);
           if (account.talent) for (const it of res.items || []) it.talent = it.talent || account.talent;
         // 窗口过滤：常规轮询只收录最近 backfillDays 天内的内容；更早的只有用户
         // 主动点「载入更早」时才写入（loadOlder 走另一条路径，不受此限制）
@@ -521,7 +522,8 @@ class Manager {
           for (const it of res.items) {
             const t = Number(it.ts) || 0;
             // 未知时间(=刚收到的)保留；明确早于窗口的丢弃
-            if (t && t < floor && !it.extra?.timeUnknown) dropped++;
+            const currentLive = source === 'bilibiliLive' && it.kind === 'live_start' && it.live && it.extra?.currentLive;
+            if (t && t < floor && !it.extra?.timeUnknown && !currentLive) dropped++;
             else keep.push(it);
           }
           if (dropped) {
@@ -609,6 +611,13 @@ class Manager {
     return { items: fresh, status: st };
   }
 
+  withPendingLiveStart(result) {
+    const item = result.liveStartItem;
+    if (!item || this.state.bilibiliLiveAlerts?.[item.accountId] === item.id ||
+        (result.items || []).some((existing) => existing.id === item.id)) return result;
+    return { ...result, items: [...(result.items || []), item] };
+  }
+
   /** dedupe + append; returns items that should trigger notifications */
   accept(list, source, initial) {
     if (!list || !list.length) return [];
@@ -619,6 +628,16 @@ class Manager {
       const it = makeItem(raw);
       if (!it.nativeId && !it.url) continue;
       const key = it.id;
+      if (source === 'bilibiliLive' && it.kind === 'live_start' && it.live && it.extra?.currentLive) {
+        const alerted = this.state.bilibiliLiveAlerts || (this.state.bilibiliLiveAlerts = {});
+        if (alerted[it.accountId] === key) continue;
+        this.mergeItem(it, source);
+        const current = this.items.find((item) => item.id === key);
+        current.read = false;
+        alerted[it.accountId] = key;
+        fresh.push(current);
+        continue;
+      }
       if (seen[key]) {
         const existing = source === 'youtube' && this.items.find((item) => item.id === key);
         if (existing && ['video', 'live_upcoming'].includes(existing.kind) &&
@@ -1016,7 +1035,7 @@ class Manager {
    *  - 无视 since_id / offset / continuation 等增量游标（先清空再拉）；
    *  - 绕过 seen 去重的"跳过"分支：本地条目丢了也会重新写回；
    *  - 已存在的条目做字段刷新，不重复插入，也不动用户的 已读/收藏 状态；
-   *  - 全程静默，不发提醒；
+   *  - 历史全程静默；当前 B站直播尚未提醒时补发一次开播提醒；
    *  - 只写窗口内的行，绝不删除窗口外的历史数据。
    *
    * 用途：怀疑本地资料丢失/损坏后的重建，或长时间没运行后的补齐。
@@ -1144,8 +1163,13 @@ class Manager {
     };
     try {
       // pass 1: newest page. Cursors are empty, so this yields a full page (not a delta)
-      const first = await this.runPlatformTask(src, () => a.check(ctx));
+      let first = await this.runPlatformTask(src, () => a.check(ctx));
+      if (src === 'bilibiliLive') first = this.withPendingLiveStart(first);
       take(this._window(first.items || [], days));
+      if (src === 'bilibiliLive' && first.liveStartItem) {
+        if (account.talent) first.liveStartItem.talent = account.talent;
+        this.publish(this.accept([first.liveStartItem], src, false));
+      }
       r.oldest = oldestTs(first.items || []);
       // an adapter that fetched nothing because of risk control or an unparsable shape
       // reports ok:false - carrying it through keeps the sync table honest

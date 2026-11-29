@@ -21,7 +21,7 @@ function cardFields(fields) {
     .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
   const title = String(f.title || '').trim();
   const text = String(f.text || '').trim();
-  return { heading, body: title && text && !text.includes(title) ? `${title}\n\n${text}` : text || title || '（无文字内容）' };
+  return { heading, body: title && text && !text.includes(title) ? `${title}\n\n${text}` : text || title || '（无文字内容）', coverDataUrl: fields.coverDataUrl || '' };
 }
 
 function shortCaption(fields) {
@@ -32,7 +32,7 @@ function shortCaption(fields) {
 }
 
 // Runs in a Chromium renderer or WebView; the desktop host serializes this function.
-function drawCard(data) {
+function drawCard(data, cover) {
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas 2D unavailable');
@@ -68,17 +68,60 @@ function drawCard(data) {
   }
   const headings = String(data.heading || '').split('\n').slice(0, 5);
   const headingHeight = headings.length * 38;
-  canvas.height = Math.max(220, padding * 2 + headingHeight + 24 + lines.length * lineHeight);
+  const coverHeight = cover ? Math.min(600, Math.round((width - padding * 2) * cover.naturalHeight / cover.naturalWidth)) : 0;
+  const bodyTop = padding + headingHeight + 24 + (cover ? coverHeight + 24 : 0);
+  canvas.height = Math.max(220, bodyTop + lines.length * lineHeight + padding);
   ctx.fillStyle = '#f6f7fb';
   ctx.fillRect(0, 0, width, canvas.height);
   ctx.fillStyle = '#172033';
   ctx.textBaseline = 'top';
   ctx.font = 'bold 25px "Microsoft YaHei", "Noto Sans CJK SC", sans-serif';
   headings.forEach((line, i) => ctx.fillText(line, padding, padding + i * 38, width - padding * 2));
+  if (cover) {
+    const scale = Math.min((width - padding * 2) / cover.naturalWidth, coverHeight / cover.naturalHeight);
+    const w = cover.naturalWidth * scale;
+    ctx.drawImage(cover, (width - w) / 2, padding + headingHeight + 24, w, cover.naturalHeight * scale);
+  }
   ctx.fillStyle = '#263247';
   ctx.font = font;
-  lines.forEach((line, i) => ctx.fillText(line, padding, padding + headingHeight + 24 + i * lineHeight));
+  lines.forEach((line, i) => ctx.fillText(line, padding, bodyTop + i * lineHeight));
   return canvas.toDataURL('image/png');
+}
+
+async function renderCardData(data) {
+  let cover;
+  let coverError = '';
+  if (data.coverDataUrl) {
+    try {
+      cover = await new Promise((resolve, reject) => {
+        const image = new Image();
+        const finish = (error) => {
+          clearTimeout(timer);
+          image.onload = null;
+          image.onerror = null;
+          if (error) { image.src = ''; reject(error); }
+          else resolve(image);
+        };
+        const timer = setTimeout(() => finish(new Error('Cover decoding timed out')), 8000);
+        image.onload = () => finish(image.naturalWidth && image.naturalHeight ? null : new Error('Cover has no dimensions'));
+        image.onerror = () => finish(new Error('Cover decoding failed'));
+        image.src = data.coverDataUrl;
+      });
+    } catch (e) {
+      coverError = e.message;
+    }
+  }
+  return { dataUrl: drawCard(data, cover), coverError };
+}
+
+function imageDataUrl(blob) {
+  if (!/^image\/(?:png|jpeg|gif|webp)$/.test(blob.type)) throw new Error('Unsupported cover image type');
+  const bytes = new Uint8Array(blob.buffer);
+  const chunks = [];
+  for (let i = 0; i < bytes.length; i += 8192) {
+    chunks.push(String.fromCharCode(...bytes.subarray(i, i + 8192)));
+  }
+  return `data:${blob.type};base64,${btoa(chunks.join(''))}`;
 }
 
 function dataUrlBytes(dataUrl) {
@@ -89,7 +132,8 @@ function dataUrlBytes(dataUrl) {
 }
 
 async function renderWebCard(fields) {
-  return { buffer: dataUrlBytes(drawCard(cardFields(fields))), type: 'image/png' };
+  const image = await renderCardData(cardFields(fields));
+  return { buffer: dataUrlBytes(image.dataUrl), type: 'image/png', coverError: image.coverError };
 }
 
-module.exports = { cardFields, shortCaption, drawCard, dataUrlBytes, renderWebCard };
+module.exports = { cardFields, shortCaption, drawCard, renderCardData, imageDataUrl, dataUrlBytes, renderWebCard };

@@ -341,8 +341,24 @@ class TelegramBot {
     if (this.renderCard) {
       let stage = '生成';
       try {
-        const { shortCaption } = require('./telegramCard');
-        const image = await this.renderCard(fields);
+        const { shortCaption, imageDataUrl } = require('./telegramCard');
+        let card = fields;
+        if (String(fields.kind || '').startsWith('live') || fields.live) {
+          const url = [fields.image, ...(fields.images || [])].find((value) => /^https?:\/\//i.test(String(value || '')));
+          if (url) {
+            try {
+              const cover = await this.fetchImage(url, opts);
+              if (!cover) throw new Error('Cover download returned no usable image');
+              card = { ...fields, coverDataUrl: imageDataUrl(cover) };
+            } catch (e) {
+              this.log(`telegram: live cover unavailable; sending information card without cover: ${e.message}`);
+            }
+          } else {
+            this.log('telegram: live alert has no cover URL; sending information card without cover');
+          }
+        }
+        const image = await this.renderCard(card);
+        if (image && image.coverError) this.log(`telegram: live cover unavailable; sending information card without cover: ${image.coverError}`);
         if (!image || !image.buffer || !image.buffer.length) throw new Error('生成的图片为空');
         const caption = shortCaption(fields);
         const silent = !!fields.silent || !!opts.silent;
@@ -407,7 +423,7 @@ class TelegramBot {
     try {
       const res = await this.http(url, { method: 'GET', raw: true, retries: 0, timeoutMs: opts.imageTimeoutMs || 12000, headers: { 'accept-language': 'ja,zh' } });
       if (!res || !res.ok || !res.body) return null;
-      const buf = Buffer.isBuffer(res.body) ? res.body : Buffer.from(res.body);
+      const buf = res.body instanceof Uint8Array ? res.body : new Uint8Array(res.body);
       const len = (buf && (buf.length || buf.byteLength)) || 0;
       if (len < 1200 || len > 4800000) return null; // ignore stub pages / oversized files
       // Telegram only accepts real images; without this sniffing an HTML error page or a

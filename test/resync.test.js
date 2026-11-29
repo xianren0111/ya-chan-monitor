@@ -189,6 +189,100 @@ function cleanupHarness(t) {
   return m;
 }
 
+test('Bilibili alerts Kanoa once on initial late discovery and persists the session across restarts', async (t) => {
+  const m = cleanupHarness(t);
+  const now = Date.now();
+  const start = now - 3 * 3600000;
+  const liveTime = new Date(start + 480 * 60000).toISOString().slice(0, 19).replace('T', ' ');
+  const info = { live_status: 1, title: '抓抓伊雷龙！', live_time: liveTime };
+  const http = async () => ({ status: 200, json: { code: 0, data: info } });
+  m.http = http;
+  m.settings.bilibiliLive = { enabled: true, intervalMs: 0, accounts: [{ key: '22529843', talent: 'kanoa', label: '卡诺娅Kanoa' }] };
+  const events = [];
+  m.onEvent = (kind, item) => { if (kind === 'item:new') events.push(item); };
+  await m.check('bilibiliLive', { initial: true });
+  assert.equal(events.length, 1, 'an active stream is not silent startup history');
+  assert.equal(events[0].kind, 'live_start');
+  assert.equal(events[0].talent, 'kanoa');
+  assert.equal(events[0].accountId, '22529843');
+  assert.ok(events[0].ts < m.bootAt - 30 * 60000, 'the stream really started more than 30 minutes ago');
+  assert.equal(require('../src/core/notifyRules').decide(events[0], m.settings).send, true);
+  await m.check('bilibiliLive');
+  await m.resync('bilibiliLive');
+  assert.equal(events.length, 1);
+  m.store.flushNow();
+  const restarted = new Manager({ dir: m.store.dir, http, onEvent: (kind, item) => { if (kind === 'item:new') events.push(item); } });
+  restarted.settings.bilibiliLive = m.settings.bilibiliLive;
+  await restarted.check('bilibiliLive', { initial: true });
+  restarted.stop();
+  assert.equal(events.length, 1, 'persisted reminder state survives a fresh manager');
+});
+
+test('Bilibili forced sync catches up an already-known active session without notifying old posts', async (t) => {
+  const m = cleanupHarness(t);
+  const liveTime = new Date(Date.now() - 2 * 3600000 + 480 * 60000).toISOString().slice(0, 19).replace('T', ' ');
+  m.http = async () => ({ status: 200, json: { code: 0, data: { live_status: 1, title: 'Kanoa', live_time: liveTime } } });
+  m.settings.bilibiliLive = { enabled: true, intervalMs: 0, accounts: [{ key: '22529843' }] };
+  const state = m.stateFor('bilibiliLive', '22529843');
+  state.live = true;
+  state.liveStartSig = `Kanoa|${liveTime}`;
+  state.liveStartTs = require('../src/core/timefmt').cnTime(liveTime);
+  state.snapshot = { liveTime };
+  m.state.seen = { 'bilibiliLive:22529843:start:x': Date.now() };
+  const events = [];
+  m.onEvent = (kind, item) => { if (kind === 'item:new') events.push(item); };
+  const report = await m.resync('bilibiliLive');
+  assert.equal(report.fetched, 1, 'current stream is available even with no adapter transition');
+  assert.equal(events.length, 1);
+  assert.equal(events[0].kind, 'live_start');
+  await m.resync('bilibiliLive');
+  await m.check('bilibiliLive');
+  assert.equal(events.length, 1);
+});
+
+test('Bilibili repeated starts and missed offline polls produce separate session alerts', async (t) => {
+  const m = cleanupHarness(t);
+  let now = new Date('2026-11-29T15:39:00+08:00').getTime();
+  t.mock.method(Date, 'now', () => now);
+  const info = { live_status: 1, title: 'Same title', live_time: '2026-11-29 13:00:00' };
+  m.http = async () => ({ status: 200, json: { code: 0, data: { ...info } } });
+  m.settings.bilibiliLive = { enabled: true, intervalMs: 0, accounts: [{ key: '22529843' }] };
+  const events = [];
+  m.onEvent = (kind, item) => { if (kind === 'item:new' && item.kind === 'live_start') events.push(item); };
+  await m.check('bilibiliLive');
+  info.live_status = 0;
+  await m.check('bilibiliLive');
+  now += 3600000;
+  info.live_status = 1;
+  info.live_time = '2026-11-29 16:00:00';
+  await m.check('bilibiliLive');
+  now += 3600000;
+  info.live_time = '2026-11-29 17:00:00';
+  await m.check('bilibiliLive');
+  await m.check('bilibiliLive');
+  assert.equal(events.length, 3, 'all three actual sessions alert, including the missed offline transition');
+  assert.equal(new Set(events.map((item) => item.id)).size, 3);
+  const state = m.stateFor('bilibiliLive', '22529843');
+  assert.equal(state.liveStartTs, require('../src/core/timefmt').cnTime(info.live_time));
+});
+
+test('Bilibili observed sessions stay deduplicated when the platform start time arrives later', async (t) => {
+  const m = cleanupHarness(t);
+  const info = { live_status: 1, title: 'Kanoa', live_time: '0' };
+  m.http = async () => ({ status: 200, json: { code: 0, data: { ...info } } });
+  m.settings.bilibiliLive = { enabled: true, intervalMs: 0, accounts: [{ key: '22529843' }] };
+  const events = [];
+  m.onEvent = (kind, item) => { if (kind === 'item:new' && item.kind === 'live_start') events.push(item); };
+  await m.check('bilibiliLive');
+  await m.check('bilibiliLive');
+  assert.equal(events[0].extra.startSource, 'observed');
+  info.live_time = new Date(Date.now() - 2 * 3600000 + 480 * 60000).toISOString().slice(0, 19).replace('T', ' ');
+  await m.check('bilibiliLive');
+  await m.check('bilibiliLive');
+  assert.equal(events.length, 1, 'metadata enrichment is not a second session');
+  assert.equal(m.stateFor('bilibiliLive', '22529843').liveStartTs, require('../src/core/timefmt').cnTime(info.live_time));
+});
+
 test('Bilibili shares three task slots, reserves live capacity and prioritizes queued live work', async (t) => {
   const m = cleanupHarness(t);
   const started = [];

@@ -571,8 +571,15 @@ root so the shell stays crisp):
 
 * **Views**: feed (list | grid | compact via `general.density`), live board, source rail, log,
   settings `①…⑮`.
+* The watch-list editor uses collapsed per-person summaries (name, enabled state and
+  configured platforms), with one person expanded at a time. Search matches names,
+  account IDs, room IDs and QQ group names without changing saved settings. The open
+  person and search survive settings redraws; new people open for editing. Adding and
+  importing people is in a separate collapsible panel, and all existing fields and
+  actions remain available.
 * Feed item: media rail (cover from `images[0]`, `referrerpolicy="no-referrer"` — hdslb 403s
-  otherwise), one badge, **one single timestamp** (`fmtCN` + relative inline), `whoHtml()`
+  otherwise), one badge, **one single absolute timestamp** (without a relative “minutes ago”
+  suffix), `whoHtml()`
   coloured person chip, expandable body, metrics row, `打开 ↗`.
 * `displayName()`/`tailFor()`/`talentColor()` keep a person identically named and coloured in
   the feed, the live board and the alerts.
