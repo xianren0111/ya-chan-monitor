@@ -628,6 +628,133 @@ test('generated card upload failures are reported without claiming success', asy
   assert.ok(logs.some((msg) => msg.includes('rejected')));
 });
 
+test('link messages work for all sources and request a preview when enabled', async () => {
+  for (const url of ['https://www.youtube.com/watch?v=abc', 'https://t.bilibili.com/123456', 'https://x.com/a/1']) {
+    const calls = [];
+    const bot = new TelegramBot({
+      getConfig: () => ({ forward: { telegramToken: 'TOK', telegramChat: '42', telegramPhoto: false, telegramLink: true }, telegram: { noPreview: true } }),
+      renderCard: async () => ({ buffer: Uint8Array.from([137, 80]), type: 'image/png' }),
+      http: async (target, opts) => {
+        calls.push({ target, body: opts.body });
+        return { ok: true, status: 200, json: { ok: true } };
+      },
+    });
+    const result = await bot.sendAlert({ kind: 'video', name: 'A', url });
+    assert.equal(result.ok, true);
+    assert.equal(calls.length, 1);
+    assert.equal(result.mode, 'text');
+    assert.match(calls[0].target, /sendMessage$/);
+    const body = JSON.parse(calls[0].body);
+    assert.match(body.text, /新视频.*A/);
+    assert.ok(body.text.endsWith(url));
+    assert.equal(body.disable_web_page_preview, false);
+    assert.equal(body.disable_notification, false);
+  }
+});
+
+test('image and link delivery can be independently selected, including partial failure', async () => {
+  for (const [photo, link, failLink] of [[true, false, false], [false, true, false], [true, true, false], [true, true, true]]) {
+    const calls = [];
+    const logs = [];
+    const bot = new TelegramBot({
+      getConfig: () => ({ forward: { telegramToken: 'TOK', telegramChat: '42', telegramPhoto: photo, telegramLink: link } }),
+      renderCard: async () => ({ buffer: Uint8Array.from([137, 80]), type: 'image/png' }),
+      http: async (url) => {
+        calls.push(url);
+        return url.endsWith('/sendPhoto') || !failLink
+          ? { ok: true, status: 200, json: { ok: true } }
+          : { ok: false, status: 403, json: { ok: false, description: 'preview rejected' } };
+      },
+      log: (message) => logs.push(message),
+    });
+    const result = await bot.sendAlert({ kind: 'video', url: 'https://www.youtube.com/watch?v=abc' });
+    assert.equal(result.ok, !failLink);
+    assert.equal(calls.filter((url) => url.endsWith('/sendPhoto')).length, photo ? 1 : 0);
+    assert.equal(calls.filter((url) => url.endsWith('/sendMessage')).length, link ? 1 : 0);
+    if (failLink) {
+      assert.match(result.error, /preview rejected/);
+      assert.equal(result.partial, true);
+      assert.equal(result.image.ok, true);
+      assert.ok(logs.some((message) => /链接消息发送失败/.test(message)));
+    }
+  }
+});
+
+test('both messages follow Telegram group migration after the image', async () => {
+  const chats = [];
+  const bot = new TelegramBot({
+    getConfig: () => ({ forward: { telegramToken: 'TOK', telegramChat: '-987654321', telegramPhoto: true, telegramLink: true } }),
+    renderCard: async () => ({ buffer: Uint8Array.from([137, 80]), type: 'image/png' }),
+    http: async (url, opts) => {
+      const chat = url.endsWith('/sendPhoto')
+        ? opts.body.toString().match(/name="chat_id"\r\n\r\n([^\r]+)/)[1]
+        : JSON.parse(opts.body).chat_id;
+      chats.push(chat);
+      return chat === '-987654321'
+        ? { ok: false, status: 400, json: { ok: false, description: 'group chat was upgraded to a supergroup' } }
+        : { ok: true, status: 200, json: { ok: true } };
+    },
+    log: () => {},
+  });
+  const result = await bot.sendAlert({ kind: 'video', url: 'https://www.youtube.com/watch?v=abc' });
+  assert.equal(result.ok, true);
+  assert.equal(result.mode, 'both');
+  assert.deepEqual(chats, ['-987654321', '-100987654321', '-100987654321']);
+});
+
+test('both messages retain the link, honor preview settings and silence the second message', async () => {
+  const calls = [];
+  const url = `https://x.com/a/status/${'1'.repeat(1000)}`;
+  const bot = new TelegramBot({
+    getConfig: () => ({ forward: { telegramToken: 'TOK', telegramChat: '42', telegramPhoto: true, telegramLink: true, telegramPreview: false } }),
+    renderCard: async () => ({ buffer: Uint8Array.from([137, 80]), type: 'image/png' }),
+    http: async (target, opts) => { calls.push({ target, body: opts.body }); return { ok: true, status: 200, json: { ok: true } }; },
+  });
+  const result = await bot.sendAlert({ kind: 'post', source: 'twitter', name: 'A', url });
+  assert.equal(result.ok, true);
+  assert.equal(calls.length, 2);
+  const body = JSON.parse(calls[1].body);
+  assert.equal(body.text, `【新推文】 A\n${url}`);
+  assert.equal(body.disable_web_page_preview, true);
+  assert.equal(body.disable_notification, true);
+});
+
+test('a failed image does not suppress the separately selected link', async () => {
+  const calls = [];
+  const bot = new TelegramBot({
+    getConfig: () => ({ forward: { telegramToken: 'TOK', telegramChat: '42', telegramPhoto: true, telegramLink: true } }),
+    renderCard: async () => ({ buffer: Uint8Array.from([137, 80]), type: 'image/png' }),
+    http: async (target, opts) => {
+      calls.push({ target, body: opts.body });
+      return target.endsWith('/sendPhoto')
+        ? { ok: false, status: 400, json: { ok: false, description: 'photo rejected' } }
+        : { ok: true, status: 200, json: { ok: true } };
+    },
+    log: () => {},
+  });
+  const result = await bot.sendAlert({ kind: 'video', url: 'https://youtu.be/abc' });
+  assert.equal(result.ok, false);
+  assert.equal(result.partial, true);
+  assert.equal(result.link.ok, true);
+  assert.match(result.error, /photo rejected/);
+  assert.equal(calls.length, 2);
+  assert.equal(JSON.parse(calls[1].body).disable_notification, false);
+});
+
+test('invalid link and unselected formats fail explicitly without inventing a notification', async () => {
+  for (const [photo, link, url] of [[false, true, ''], [false, true, 'not a url'], [false, false, 'https://x.com/a']]) {
+    const logs = [];
+    const bot = new TelegramBot({
+      getConfig: () => ({ forward: { telegramToken: 'TOK', telegramChat: '42', telegramPhoto: photo, telegramLink: link } }),
+      http: async () => { assert.fail('must not send'); }, log: (message) => logs.push(message),
+    });
+    const result = await bot.sendAlert({ url });
+    assert.equal(result.ok, false);
+    assert.ok(result.error);
+    assert.ok(logs.length);
+  }
+});
+
 test('live image cards download the cover and include its bytes for both bot and forwarding field shapes', async () => {
   const jpeg = Buffer.concat([Buffer.from([255, 216, 255, 224]), Buffer.alloc(1500, 7)]);
   for (const fields of [{ image: 'https://img.example/cover.jpg' }, { images: ['https://img.example/cover.jpg'] }]) {
@@ -666,7 +793,7 @@ test('an unavailable live cover is logged but does not block the information car
   assert.ok(logs.some((message) => /cover unavailable/.test(message)));
 });
 
-test('serialized card rendering fits the cover above the body and falls back explicitly on decoding failure', async () => {
+test('serialized card rendering fits the cover below the body and falls back explicitly on decoding failure', async () => {
   const vm = require('node:vm');
   const { drawCard, renderCardData } = require('../src/core/telegramCard');
   for (const fail of [false, true]) {
@@ -675,6 +802,8 @@ test('serialized card rendering fits the cover above the body and falls back exp
     const canvas = {
       getContext: () => ({
         measureText: (text) => ({ width: text.length * 20 }), fillRect() {},
+        createLinearGradient: () => ({ addColorStop() {} }),
+        beginPath() {}, roundRect() {}, fill() {}, save() {}, restore() {}, arc() {}, clip() {},
         fillText: (text, x, y) => texts.push({ text, y }),
         drawImage: (image, x, y, w, h) => draws.push({ x, y, w, h }),
       }),
@@ -703,10 +832,46 @@ test('serialized card rendering fits the cover above the body and falls back exp
       assert.equal(draws.length, 1);
       const cover = draws[0];
       assert.equal(cover.w / cover.h, 1600 / 900, 'the cover is not cropped or stretched');
-      assert.ok(cover.x >= 48 && cover.x + cover.w <= 852);
-      assert.ok(texts.find((line) => line.text === 'Kanoa').y >= cover.y + cover.h, 'text must not overlap the cover');
+      assert.ok(cover.x >= 78 && cover.x + cover.w <= 822);
+      assert.ok(texts.find((line) => line.text === 'Kanoa').y < cover.y, 'text must be above the cover');
     }
   }
+});
+
+test('serialized card renders an avatar and reports decoding failures independently of the cover', async () => {
+  const vm = require('node:vm');
+  const { drawCard, renderCardData } = require('../src/core/telegramCard');
+  const draws = [];
+  const ctx = {
+    measureText: (text) => ({ width: text.length * 20 }), fillRect() {}, fillText() {},
+    createLinearGradient: () => ({ addColorStop() {} }),
+    beginPath() {}, roundRect() {}, fill() {}, save() {}, restore() {}, arc() {}, clip() {},
+    drawImage: (image) => draws.push(image.src),
+  };
+  class Image {
+    naturalWidth = 100;
+    naturalHeight = 100;
+    set src(value) {
+      this.value = value;
+      if (value) queueMicrotask(() => value === 'bad-avatar' ? this.onerror() : this.onload());
+    }
+    get src() { return this.value; }
+  }
+  const render = (avatarDataUrl) => vm.runInNewContext(`(() => {
+    const drawCard = ${drawCard.toString()};
+    return (${renderCardData.toString()})(data);
+  })()`, {
+    Image, setTimeout, clearTimeout, document: { createElement: () => ({
+      getContext: () => ctx, toDataURL: () => 'data:image/png;base64,AA==',
+    }) }, data: { name: 'A', event: '直播开播', body: 'Title', coverDataUrl: 'cover', avatarDataUrl },
+  });
+  assert.equal((await render('avatar')).avatarError, '');
+  assert.deepEqual(draws, ['avatar', 'cover']);
+  draws.length = 0;
+  const failed = await render('bad-avatar');
+  assert.match(failed.avatarError, /decoding failed/);
+  assert.equal(failed.coverError, '');
+  assert.deepEqual(draws, ['cover']);
 });
 
 test('generated card delivery retries and saves a migrated group id', async () => {
@@ -734,7 +899,9 @@ test('generated card delivery retries and saves a migrated group id', async () =
 test('card renderer wraps and visibly marks content that exceeds the image limit', () => {
   const { drawCard, cardFields } = require('../src/core/telegramCard');
   const drawn = [];
-  const ctx = { measureText: (s) => ({ width: [...s].length * 20 }), fillRect() {}, fillText: (s) => drawn.push(s) };
+  const ctx = { measureText: (s) => ({ width: [...s].length * 20 }), fillRect() {}, fillText: (s) => drawn.push(s),
+    createLinearGradient: () => ({ addColorStop() {} }), beginPath() {}, roundRect() {}, fill() {}, save() {},
+    restore() {}, arc() {}, clip() {} };
   const canvas = { getContext: () => ctx, toDataURL: () => 'data:image/png;base64,AA==' };
   const previous = global.document;
   global.document = { createElement: () => canvas };
@@ -748,6 +915,61 @@ test('card renderer wraps and visibly marks content that exceeds the image limit
     if (previous === undefined) delete global.document;
     else global.document = previous;
   }
+});
+
+test('picture cards include post images and distinct avatars, and retain notification details', async () => {
+  const { cardFields } = require('../src/core/telegramCard');
+  const jpeg = Buffer.concat([Buffer.from([255, 216, 255, 224]), Buffer.alloc(1500, 7)]);
+  const seen = [];
+  let rendered;
+  const bot = new TelegramBot({
+    getConfig: () => ({ forward: { telegramToken: 'TOK', telegramChat: '42' } }),
+    renderCard: async (input) => { rendered = cardFields(input); return { buffer: Uint8Array.from([137, 80]), type: 'image/png' }; },
+    http: async (url) => {
+      seen.push(url);
+      return url.includes('img.example')
+        ? { ok: true, status: 200, body: url.includes('avatar') ? jpeg.subarray(0, 100) : jpeg, headers: { 'content-type': 'image/jpeg' } }
+        : { ok: true, status: 200, json: { ok: true } };
+    },
+  });
+  const result = await bot.sendAlert({ kind: 'post', source: 'twitter', name: 'A & B',
+    text: 'Post content', images: ['https://img.example/post.jpg'], avatar: 'https://img.example/avatar.jpg',
+    url: 'https://x.com/a/1' });
+  assert.equal(result.ok, true);
+  assert.equal(rendered.name, 'A & B');
+  assert.equal(rendered.event, '新推文');
+  assert.equal(rendered.body, 'Post content');
+  assert.ok(rendered.coverDataUrl.startsWith('data:image/jpeg;base64,'));
+  assert.ok(rendered.avatarDataUrl.startsWith('data:image/jpeg;base64,'));
+  assert.equal(seen.length, 3);
+});
+
+test('live card favors the stream title and retains room and session details', () => {
+  const { cardFields } = require('../src/core/telegramCard');
+  const now = Date.now();
+  const card = cardFields({ kind: 'live_end', source: 'bilibiliLive', name: '棠果Anthea',
+    accountId: '1764823434', title: '⏹ B站直播结束', text: '「影之刃零」gogogo',
+    startTs: now - 3600000, endTs: now });
+  assert.equal(card.name, '棠果Anthea');
+  assert.equal(card.event, '已下播');
+  assert.equal(card.body, '「影之刃零」gogogo');
+  assert.match(card.heading, /房间 1764823434/);
+  assert.match(card.heading, /本场时长/);
+});
+
+test('an unavailable avatar uses a fallback without blocking delivery', async () => {
+  const logs = [];
+  const bot = new TelegramBot({
+    getConfig: () => ({ forward: { telegramToken: 'TOK', telegramChat: '42' } }),
+    renderCard: async (fields) => {
+      assert.equal(fields.avatarDataUrl, undefined);
+      return { buffer: Uint8Array.from([137, 80]), type: 'image/png' };
+    },
+    http: async (url) => url.includes('img.example') ? { ok: false, status: 403 } : { ok: true, status: 200, json: { ok: true } },
+    log: (message) => logs.push(message),
+  });
+  assert.equal((await bot.sendAlert({ name: 'A', avatar: 'https://img.example/avatar.jpg' })).ok, true);
+  assert.ok(logs.some((message) => /avatar unavailable/.test(message)));
 });
 
 test('web card uploads use FormData and reject a Telegram ok:false response', async () => {

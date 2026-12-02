@@ -26,6 +26,7 @@ async function fetchBrowserRoom(ctx, roomId) {
   }
   const res = await ctx.browser.read(`https://live.bilibili.com/${roomId}`, {
     partition: 'persist:bilibili',
+    preventPlayback: true,
     waitSelector: '#live-player, .room-info-ctnr',
     script: ROOM_SCRIPT,
   });
@@ -42,8 +43,10 @@ async function fetchBrowserRoom(ctx, roomId) {
   }
   const start = info.live_start_time || init.live_time || '';
   const epoch = normTs(start);
+  const anchor = res.room.data.anchor_info?.base_info || {};
   return {
     ...info,
+    face: anchor.face || '',
     live_status: status,
     // The state machine consumes Beijing wall time, not an unzoned epoch string.
     live_time: epoch ? new Date(epoch + 480 * 60000).toISOString().slice(0, 19).replace('T', ' ') : start,
@@ -98,6 +101,9 @@ module.exports = {
       }
     }
     const cover = info.user_cover || info.keyframe || '';
+    const rawAvatar = String(info.face || '').trim().replace(/^\/\//, 'https://');
+    if (/^https?:\/\//i.test(rawAvatar) && rawAvatar !== cover) state.lastAvatar = rawAvatar;
+    const avatar = state.lastAvatar || '';
     const prevPollAt = state.lastPollAt || 0;
     state.lastPollAt = Date.now();
     const live = Number(info.live_status) === 1;
@@ -126,7 +132,7 @@ module.exports = {
         text: info.title || '',
         url: `https://live.bilibili.com/${room}`,
         author: account.label || 'やーちゃん',
-        avatar: cover,
+        avatar,
         images: [cover].filter(Boolean),
         ts: platformStart || state.liveStartTs || now,
         live: true,
@@ -174,7 +180,7 @@ module.exports = {
           ts: Date.now(),
           // the 下播 alert needs a cover as well; B站 can stop returning it once the
           // stream is over, so fall back to the copy saved while it was live
-          avatar: cover || state.lastCover || '',
+          avatar,
           images: [cover || state.lastCover].filter(Boolean),
           // prefer the platform's start stamp; state.startedAt only marks when WE noticed
           extra: (() => {

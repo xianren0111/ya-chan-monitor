@@ -2646,8 +2646,7 @@ function renderForwardGroup() {
       (() => {
         const i = el('input');
         i.type = 'checkbox';
-        i.checked = fw[key] !== false ? true : !!dflt;
-        if (fw[key] === undefined && dflt) i.checked = true;
+        i.checked = fw[key] === undefined ? !!dflt : fw[key] !== false;
         i.onchange = () => saveForward({ [key]: i.checked });
         return i;
       })(),
@@ -2656,8 +2655,9 @@ function renderForwardGroup() {
   const tg = [
     fField('telegramToken', 'Bot Token', '123456:ABC-DEF…'),
     fField('telegramChat', 'Chat ID', '@channel 或 -100…'),
-    fCheck('telegramPhoto', 'Telegram 图片通知', true, '将通知内容生成图片，并附上人员和链接；关闭后使用原有文字通知。'),
-    fCheck('telegramPreview', '纯文字通知显示链接预览', true, '关掉后 Telegram 不再抓页面缩略图；图片消息本身不受影响。'),
+    fCheck('telegramPhoto', 'Telegram 图片卡片 + 链接', true, '机器人提醒和 Telegram 转发均适用。'),
+    fCheck('telegramLink', 'Telegram 链接文字消息', false, '可与图片卡片同时开启；同时开启时发送两条消息，第二条静音。'),
+    fCheck('telegramPreview', '链接文字消息显示预览', true, '预览由 Telegram 生成，并非所有链接都有预览。请至少开启图片或链接消息。'),
   ];
   const po = [fField('pushoverApp', 'App Token'), fField('pushoverUser', 'User Key')];
   const wh = [

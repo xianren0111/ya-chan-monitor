@@ -12,6 +12,8 @@ function page(posts, token) {
       content: {
         postRenderer: {
           postId: p.id,
+          authorEndpoint: p.authorId ? { browseEndpoint: { browseId: p.authorId } } : undefined,
+          authorThumbnail: p.avatar ? { thumbnails: [{ url: p.avatar }] } : undefined,
           contentText: p.runs ? { runs: p.runs.map((t) => ({ text: t })) } : { simpleText: p.text || 'hi' },
           publishedTimeText: { runs: [{ text: p.rel, navigationEndpoint: { browseEndpoint: { canonicalBaseUrl: `/post/${p.id}` } } }] },
           voteCount: p.votes ? { content: String(p.votes) } : undefined,
@@ -44,6 +46,38 @@ test('walkPosts extracts id, text, relative time, images, polls, votes', () => {
   assert.equal(b.isPoll, true);
   assert.deepEqual(b.choices, ['晚上', '中午']);
   assert.equal(b.edited, true, '「（編集済み）」 must be reported as edited');
+});
+
+test('videos and posts use a verified channel avatar from existing community data', async () => {
+  const channelId = 'UC5k7bnDqybM_etGKfVMXWvQ';
+  const otherId = 'UCvII3ZLa6g6wH4Y75iTOVeQ';
+  const avatar = 'https://yt3.ggpht.com/avatar';
+  const wrongAvatar = 'https://yt3.ggpht.com/other';
+  const rss = `<feed><entry><yt:videoId>AAAAAAAAAAA</yt:videoId><title>Video</title><published>2026-11-27T10:00:00Z</published></entry></feed>`;
+  let posts = [
+    { id: 'OTHER', text: 'Other', rel: '1 天前', authorId: otherId, avatar: wrongAvatar },
+    { id: 'OWN', text: 'Own', rel: '1 天前', authorId: channelId, avatar },
+  ];
+  const state = {};
+  const ctx = {
+    account: { key: channelId }, cfg: { includePosts: true }, state, log() {},
+    http: async (url) => {
+      if (url.includes('feeds/videos.xml')) return { ok: true, text: rss };
+      if (url.includes('/youtubei/v1/browse')) return { ok: true, json: page(posts) };
+      return { ok: true, text: '', json: {} };
+    },
+  };
+  let result = await yt.check(ctx);
+  assert.equal(result.items.find((item) => item.kind === 'video').avatar, avatar);
+  assert.equal(result.items.find((item) => item.nativeId === 'post:OWN').avatar, avatar);
+  assert.equal(result.items.find((item) => item.nativeId === 'post:OTHER').avatar, '');
+  assert.deepEqual(state.channelAvatar, { channelId, url: avatar });
+  posts = [];
+  result = await yt.check(ctx);
+  assert.equal(result.items.find((item) => item.kind === 'video').avatar, avatar, 'known avatar survives an empty posts page');
+  state.channelAvatar = { channelId: otherId, url: wrongAvatar };
+  result = await yt.check(ctx);
+  assert.equal(result.items.find((item) => item.kind === 'video').avatar, '', 'a different channel cache is never reused');
 });
 
 test('fetchPosts stops as soon as a page reaches past the window floor', async () => {

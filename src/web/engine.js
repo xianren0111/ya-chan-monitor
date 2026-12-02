@@ -169,6 +169,7 @@ function createEngine({ onNotify, http, store } = {}) {
               name: (person && person.name) || String(msg.accountLabel || msg.author || '').split(' · ')[0].trim() || msg.accountId || '',
               title: msg.title || '',
               image: (msg.images || [])[0] || '',
+              avatar: msg.avatar || '',
               startTs: (msg.extra || {}).startTs || 0,
               scheduledStartTs: (msg.extra || {}).scheduledStartTs || 0,
               endTs: (msg.extra || {}).endTs || 0,

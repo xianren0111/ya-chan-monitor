@@ -95,6 +95,15 @@ function roomFromUrl(url) {
   return m ? m[1] : '';
 }
 
+function previewableAlertUrl(value) {
+  try {
+    const url = new URL(String(value || '').trim());
+    return /^https?:$/.test(url.protocol);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Compact but complete alert card. Telegram gives us one image plus a caption, so the
  * caption is laid out as: event / WHO (bold) / where / what / when / link.
@@ -297,7 +306,7 @@ class TelegramBot {
       const payload = {
         chat_id: chatId,
         text: parts[i],
-        disable_web_page_preview: opts.preview === false || !!c.cfg.noPreview,
+        disable_web_page_preview: opts.preview === undefined ? !!c.cfg.noPreview : opts.preview === false,
         disable_notification: !!opts.silent,
       };
       if (opts.parse !== false) payload.parse_mode = 'HTML';
@@ -334,8 +343,50 @@ class TelegramBot {
     return { ok: true, chunks: parts.length };
   }
 
-  /** Send a generated card when the host supplies a renderer, otherwise use the legacy alert. */
   async sendAlert(fields = {}, opts = {}) {
+    const c = this.creds();
+    const chatId = opts.chatId || c.chatId;
+    if (!chatId) return { ok: false, error: '缺少 chat_id' };
+    const forward = (this.getConfig() || {}).forward || {};
+    const wantImage = forward.telegramPhoto !== false;
+    const wantLink = forward.telegramLink === true || (forward.telegramLink === undefined && !wantImage);
+    if (!wantImage && !wantLink) {
+      const error = '请至少开启 Telegram 图片卡片或链接消息';
+      this.log(`telegram: ${error}`);
+      return { ok: false, error };
+    }
+    let image;
+    if (wantImage) image = await this.sendImageAlert(fields, opts);
+    if (!wantLink) return image;
+    const link = String(fields.url || '').trim();
+    let linkResult;
+    if (!previewableAlertUrl(link)) {
+      linkResult = { ok: false, error: '通知没有有效的 HTTP 链接' };
+    } else {
+      const { shortCaption } = require('./telegramCard');
+      const text = `${shortCaption({ ...fields, url: '' })}\n${link}`;
+      if (text.length > LIMIT) {
+        linkResult = { ok: false, error: '链接过长，无法发送链接消息' };
+      } else {
+        try {
+          const target = (this.state.chatAliases || {})[String(chatId)] || chatId;
+          const preview = forward.telegramPreview === undefined ? !forward.telegramNoPreview : forward.telegramPreview !== false;
+          linkResult = await this.send(text, { chatId: target, preview, parse: false,
+            silent: !!fields.silent || !!opts.silent || !!(image && image.ok) });
+        } catch (e) {
+          linkResult = { ok: false, error: e.message };
+        }
+      }
+    }
+    if (!linkResult.ok) this.log(`telegram: 链接消息发送失败：${linkResult.error}`);
+    if (!wantImage) return { ...linkResult, mode: 'text' };
+    const errors = [image && !image.ok && `图片：${image.error}`, !linkResult.ok && `链接：${linkResult.error}`].filter(Boolean);
+    return { ok: errors.length === 0, mode: 'both', image, link: linkResult,
+      ...(errors.length ? { error: errors.join('；'), partial: !!(image?.ok || linkResult.ok) } : {}) };
+  }
+
+  /** Send a generated card when the host supplies a renderer, otherwise use the legacy alert. */
+  async sendImageAlert(fields = {}, opts = {}) {
     const c = this.creds();
     const chatId = opts.chatId || c.chatId;
     if (!chatId) return { ok: false, error: '缺少 chat_id' };
@@ -344,22 +395,30 @@ class TelegramBot {
       try {
         const { shortCaption, imageDataUrl } = require('./telegramCard');
         let card = fields;
-        if (String(fields.kind || '').startsWith('live') || fields.live) {
-          const url = [fields.image, ...(fields.images || [])].find((value) => /^https?:\/\//i.test(String(value || '')));
-          if (url) {
-            try {
-              const cover = await this.fetchImage(url, opts);
-              if (!cover) throw new Error('Cover download returned no usable image');
-              card = { ...fields, coverDataUrl: imageDataUrl(cover) };
-            } catch (e) {
-              this.log(`telegram: live cover unavailable; sending information card without cover: ${e.message}`);
-            }
-          } else {
-            this.log('telegram: live alert has no cover URL; sending information card without cover');
+        const url = [fields.image, ...(fields.images || [])].find((value) => /^https?:\/\//i.test(String(value || '')));
+        if (url) {
+          try {
+            const cover = await this.fetchImage(url, opts);
+            if (!cover) throw new Error('Cover download returned no usable image');
+            card = { ...card, coverDataUrl: imageDataUrl(cover) };
+          } catch (e) {
+            this.log(`telegram: cover unavailable; sending information card without cover: ${e.message}`);
+          }
+        } else if (String(fields.kind || '').startsWith('live') || fields.live) {
+          this.log('telegram: live alert has no cover URL; sending information card without cover');
+        }
+        if (/^https?:\/\//i.test(String(fields.avatar || '')) && fields.avatar !== url) {
+          try {
+            const avatar = await this.fetchImage(fields.avatar, { ...opts, minImageBytes: 1 });
+            if (!avatar) throw new Error('Avatar download returned no usable image');
+            card = { ...card, avatarDataUrl: imageDataUrl(avatar) };
+          } catch (e) {
+            this.log(`telegram: avatar unavailable; using initial: ${e.message}`);
           }
         }
         const image = await this.renderCard(card);
-        if (image && image.coverError) this.log(`telegram: live cover unavailable; sending information card without cover: ${image.coverError}`);
+        if (image && image.coverError) this.log(`telegram: cover unavailable; sending information card without cover: ${image.coverError}`);
+        if (image && image.avatarError) this.log(`telegram: avatar unavailable; using initial: ${image.avatarError}`);
         if (!image || !image.buffer || !image.buffer.length) throw new Error('生成的图片为空');
         const caption = shortCaption(fields);
         const silent = !!fields.silent || !!opts.silent;
@@ -426,7 +485,7 @@ class TelegramBot {
       if (!res || !res.ok || !res.body) return null;
       const buf = res.body instanceof Uint8Array ? res.body : new Uint8Array(res.body);
       const len = (buf && (buf.length || buf.byteLength)) || 0;
-      if (len < 1200 || len > 4800000) return null; // ignore stub pages / oversized files
+      if (len < (opts.minImageBytes || 1200) || len > 4800000) return null; // ignore stub pages / oversized files
       // Telegram only accepts real images; without this sniffing an HTML error page or a
       // JSON body would be uploaded as the "cover" and the whole alert would fail
       const head = new Uint8Array(buf.buffer, buf.byteOffset || 0, Math.min(buf.byteLength, 12));

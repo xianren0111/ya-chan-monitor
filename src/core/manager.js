@@ -213,6 +213,7 @@ class Manager {
       name: (t && t.name) || String(it.accountLabel || '').split(' · ')[0] || it.accountLabel,
       title: it.title || '',
       image: (it.images || [])[0] || '',
+      avatar: this.alertAvatar(it),
       startTs: (it.extra || {}).startTs || 0,
       scheduledStartTs: (it.extra || {}).scheduledStartTs || 0,
       endTs: (it.extra || {}).endTs || 0,
@@ -788,6 +789,16 @@ class Manager {
     }
   }
 
+  alertAvatar(item) {
+    const usable = (row) => row && /^https?:\/\//i.test(String(row.avatar || '')) &&
+      !(row.images || []).includes(row.avatar);
+    if (usable(item)) return item.avatar;
+    if (!item.talent) return '';
+    const post = this.items.find((row) => row.source === 'bilibiliDynamic' &&
+      row.talent === item.talent && usable(row));
+    return post ? post.avatar : '';
+  }
+
   mirror(fresh) {
     if (!this.forwarder || !this.forwarder.enabled) return;
     for (const it of fresh) {
@@ -796,7 +807,7 @@ class Manager {
         !!it.live ||
         require('./notifyRules').matchesKeyword(it, this.settings.general.keywordAlerts);
       this.forwarder
-        .send({ ...it, urgent })
+        .send({ ...it, avatar: this.alertAvatar(it), urgent })
         .then((r) => {
           if (r.ok) this.log(`Mobile push delivered (${this.getSettings().forward.provider})`);
           else if (r.error) this.log(`Mobile push failed: ${r.error}`);

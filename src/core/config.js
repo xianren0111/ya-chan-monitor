@@ -97,6 +97,7 @@ const DEFAULTS = {
     telegramChat: '',
     telegramPhoto: true, // Telegram 转发使用图片通知；关闭时保留文字通知
     telegramPreview: true, // 纯文字通知保留链接预览卡片
+    telegramLink: false, // 另发链接文字消息
     telegramNoPreview: false, // 旧字段名，保留兼容（等价于 telegramPreview: false）
     pushoverApp: '',
     pushoverUser: '',
@@ -217,6 +218,7 @@ function reconcileAccounts(defs, user) {
 
 function normalize(user) {
   const cfg = merge(structuredClone(DEFAULTS), user || {});
+  if (user?.forward?.telegramPhoto === false && user.forward.telegramLink === undefined) cfg.forward.telegramLink = true;
   cfg.general.maxItems = Math.max(50, Math.min(5000, Number(cfg.general.maxItems) || 600));
   const { clampDays } = require('./history');
   cfg.network = cfg.network || {};

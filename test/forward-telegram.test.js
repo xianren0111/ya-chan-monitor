@@ -72,6 +72,14 @@ test('text fallback keeps previews on and the link bare', () => {
   assert.equal(config.DEFAULTS.forward.telegramNoPreview, false, 'previews default to on now');
 });
 
+test('legacy text-only Telegram settings retain link delivery after normalization', () => {
+  const old = config.normalize({ forward: { telegramPhoto: false } });
+  assert.equal(old.forward.telegramPhoto, false);
+  assert.equal(old.forward.telegramLink, true);
+  assert.equal(config.normalize({ forward: { telegramPhoto: false, telegramLink: false } }).forward.telegramLink, false);
+  assert.equal(config.normalize({}).forward.telegramLink, false);
+});
+
 test('no image -> one plain message, still with the card and preview', () => {
   const m = msg();
   m.images = [];
@@ -142,6 +150,24 @@ test('Telegram forwarding generates cards for live alerts without requiring a co
   assert.match(calls[0].body.toString('utf8'), /【已下播】 小小桃纸\nhttps:\/\/live\.bilibili\.com\/22725943/);
   assert.doesNotMatch(calls[0].body.toString('utf8'), /今天唱完/);
   assert.equal(f.stats.sent, 1);
+});
+
+test('Telegram forwarding sends only a link message when selected, even without a renderer', async () => {
+  const calls = [];
+  const f = new Forwarder({
+    getSettings: () => ({ forward: { enabled: true, ...fwd({ telegramPhoto: false, telegramLink: true }) } }),
+    http: async (url, opts) => { calls.push({ url, ...opts }); return { ok: true, status: 200, json: { ok: true } }; },
+    log: () => {},
+  });
+  const res = await f.send({ ...msg(), urgent: true });
+  assert.equal(res.mode, 'text');
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].url, /sendMessage$/);
+  const body = JSON.parse(calls[0].body);
+  assert.match(body.text, /已下播.*小小桃纸/);
+  assert.match(body.text, /https:\/\/live\.bilibili\.com\/22725943/);
+  assert.equal(body.disable_web_page_preview, false);
+  assert.equal(body.disable_notification, false);
 });
 
 test('disabling Telegram photos keeps the text-only forwarding option', async () => {

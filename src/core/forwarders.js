@@ -223,7 +223,8 @@ class Forwarder {
       this.slots.push(Date.now());
     }
     if (!this.wants(msg)) return { ok: false, skipped: 'filtered' };
-    if (f.provider === 'telegram' && f.telegramPhoto !== false && this.renderCard) {
+    if (f.provider === 'telegram' &&
+        (this.renderCard && (f.telegramPhoto !== false || f.telegramLink !== undefined) || f.telegramLink === true)) {
       const { TelegramBot } = require('./telegram');
       const bot = new TelegramBot({
         http: this.http,
@@ -237,7 +238,7 @@ class Forwarder {
       if (res.ok) this.stats.sent++;
       else {
         this.stats.failed++;
-        this.stats.lastError = res.error || 'telegram 图片通知发送失败';
+        this.stats.lastError = res.error || 'telegram 通知发送失败';
       }
       return res;
     }

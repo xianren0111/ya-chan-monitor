@@ -42,18 +42,23 @@ function article(id, text = 'post', handle = 'yahchan88', media = {}) {
   };
 }
 
-function browserFor(pages, terminal = '', session = {}) {
+function browserFor(pages, terminal = '', session = {}, onLoad) {
   let context;
   let pageIndex;
   const windows = [];
+  const contents = [];
   class BrowserWindow {
     constructor(options) {
       windows.push(options);
       this.webContents = {
+        id: 900,
+        session,
         setUserAgent() {},
+        setAudioMuted(value) { this.muted = value; },
         isDestroyed: () => false,
         stop() {},
         async loadURL(url) {
+          if (onLoad) onLoad(url);
           pageIndex = 0;
           context = vm.createContext({
             window: {},
@@ -78,6 +83,7 @@ function browserFor(pages, terminal = '', session = {}) {
           return vm.runInContext(script, context);
         },
       };
+      contents.push(this.webContents);
     }
     isDestroyed() { return false; }
     destroy() {}
@@ -89,11 +95,79 @@ function browserFor(pages, terminal = '', session = {}) {
       assert.equal(name, 'electron');
       return { BrowserWindow, session };
     },
+    URL,
     setTimeout: (fn, ms) => setTimeout(fn, ms === 900 ? 0 : ms),
     clearTimeout,
   });
-  return { browser: new module.exports.BrowserPool(), windows, applySessionProxy: module.exports.applySessionProxy };
+  return { browser: new module.exports.BrowserPool(), windows, contents, applySessionProxy: module.exports.applySessionProxy };
 }
+
+test('hidden live reads mute audio, block playback only in their own window, and release the page', async () => {
+  let handler;
+  const requests = [
+    { url: 'https://api.live.bilibili.com/xlive/web-room/v2/index/getRoomPlayInfo?room_id=1', resourceType: 'xhr', webContentsId: 900 },
+    { url: 'https://cdn.example/live.flv?session=1', resourceType: 'xhr', webContentsId: 900 },
+    { url: 'https://cdn.example/stream.m3u8', resourceType: 'xhr', webContentsId: 900 },
+    { url: 'https://cdn.example/chunk.m4s', resourceType: 'xhr', webContentsId: 900 },
+    { url: 'https://cdn.example/stream', resourceType: 'media', webContentsId: 900 },
+    { url: 'https://api.live.bilibili.com/xlive/web-room/v1/index/getInfoByRoom?room_id=1', resourceType: 'xhr', webContentsId: 900 },
+    { url: 'https://cdn.example/cover.jpg', resourceType: 'image', webContentsId: 900 },
+    { url: 'https://cdn.example/live.flv', resourceType: 'xhr', webContentsId: 901 },
+  ];
+  const seen = [];
+  const session = { webRequest: { onBeforeRequest: (_filter, listener) => { handler = listener; } } };
+  const { browser, contents } = browserFor([], '', session, (url) => {
+    if (url === 'about:blank') { seen.push({ url }); return; }
+    const decisions = requests.map((details) => {
+      let cancel;
+      handler(details, (result) => { cancel = result.cancel; });
+      return cancel;
+    });
+    seen.push({ url, decisions });
+  });
+  try {
+    const live = await browser.read('https://live.bilibili.com/1', {
+      partition: 'persist:bilibili', preventPlayback: true, script: 'JSON.stringify({live: true})',
+    });
+    assert.equal(live.live, true);
+    assert.equal(contents[0].muted, true);
+    assert.deepEqual(seen[0].decisions, [true, true, true, true, true, false, false, false]);
+    assert.equal(seen[1].url, 'about:blank');
+    await browser.read('https://space.bilibili.com/1/dynamic', {
+      partition: 'persist:bilibili', script: 'JSON.stringify({ok: true})',
+    });
+    assert.ok(seen[2].decisions.every((cancel) => !cancel), 'later dynamic reads are not blocked');
+    const error = await browser.read('https://live.bilibili.com/1', {
+      partition: 'persist:bilibili', preventPlayback: true, script: 'throw new Error("broken")',
+    });
+    assert.match(error.error, /broken/);
+    assert.equal(seen[4].url, 'about:blank', 'failed reads release the live page too');
+  } finally {
+    await browser.destroy();
+  }
+});
+
+test('a live page release failure is logged and keeps playback blocking active', async () => {
+  let handler;
+  const logs = [];
+  const session = { webRequest: { onBeforeRequest: (_filter, listener) => { handler = listener; } } };
+  const { browser } = browserFor([], '', session, (url) => {
+    if (url === 'about:blank') throw new Error('navigation failed');
+  });
+  browser.log = (message) => logs.push(message);
+  try {
+    const result = await browser.read('https://live.bilibili.com/1', {
+      partition: 'persist:bilibili', preventPlayback: true, script: 'JSON.stringify({live: true})',
+    });
+    assert.equal(result.live, true);
+    assert.ok(logs.some((message) => /could not release live page: navigation failed/.test(message)));
+    let cancel;
+    handler({ url: 'https://cdn.example/live.flv', resourceType: 'xhr', webContentsId: 900 }, (r) => { cancel = r.cancel; });
+    assert.equal(cancel, true);
+  } finally {
+    await browser.destroy();
+  }
+});
 
 function ctx(browser, username = 'yahchan88') {
   return {

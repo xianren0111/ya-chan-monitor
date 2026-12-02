@@ -842,6 +842,31 @@ test('manager: fresh items are mirrored to the forwarder', async () => {
   assert.equal(seen.length, 1, 'nothing forwarded for an empty batch');
 });
 
+test('manager: alerts use an archived dynamic avatar only for the same talent', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yw-'));
+  const m = new Manager({ dir, browser: { available: false }, onEvent: () => {} });
+  const seen = [];
+  m.forwarder = { enabled: true, send: async (msg) => { seen.push(msg); return { ok: true }; } };
+  const stream = makeItem({ source: 'youtube', accountId: 'channel', nativeId: 'live', kind: 'live_start',
+    talent: 'alice', url: 'https://example.com/live', images: ['https://example.com/cover.jpg'] });
+  const dynamic = makeItem({ source: 'bilibiliDynamic', accountId: '1', nativeId: 'post', kind: 'post',
+    talent: 'alice', avatar: 'https://example.com/face.jpg' });
+  const wrong = makeItem({ source: 'bilibiliDynamic', accountId: '2', nativeId: 'post', kind: 'post',
+    talent: 'bob', avatar: 'https://example.com/bob.jpg' });
+  const oldLive = makeItem({ source: 'bilibiliLive', accountId: '3', nativeId: 'start', kind: 'live_start',
+    talent: 'alice', avatar: 'https://example.com/old-cover.jpg', images: ['https://example.com/old-cover.jpg'] });
+  m.items = [stream, wrong, oldLive, dynamic];
+  m.mirror([stream]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(seen[0].avatar, dynamic.avatar);
+  assert.equal(m.sampleAlert().avatar, dynamic.avatar);
+  assert.equal(stream.avatar, '', 'the archive is not modified');
+  assert.equal(m.alertAvatar({ ...stream, avatar: 'https://example.com/own.jpg' }), 'https://example.com/own.jpg');
+  m.items = [stream, wrong, oldLive];
+  assert.equal(m.alertAvatar(stream), '', 'other talents and old live covers are not profile images');
+  assert.equal(m.alertAvatar({ ...stream, talent: '' }), '');
+});
+
 /* ------------------------------ web store ------------------------------- */
 function fakeLS() {
   const m = new Map();
@@ -973,6 +998,22 @@ test('web engine: daily cleanup refreshes the feed without creating a phantom no
   assert.equal(cleanup[0].ok, true);
   assert.equal(e.manager.runDailyCleanup().skipped, 'already-cleaned');
   assert.equal(cleanup.length, 1);
+});
+
+test('web engine: direct Telegram alerts receive the profile avatar', async () => {
+  const { createEngine } = require('../src/web/engine');
+  const { WebStore } = require('../src/web/webStore');
+  const requested = [];
+  const e = createEngine({
+    store: new WebStore({ backend: fakeLS() }),
+    http: async (url) => { requested.push(url); return { ok: false, status: 403 }; },
+  });
+  e.manager.settings.forward = { enabled: false, telegramToken: 'token', telegramChat: '42' };
+  e.manager.settings.telegram = { alerts: true, urgentOnly: false };
+  const result = await e.manager.forwarder.send({ kind: 'post', avatar: 'https://example.com/avatar.jpg' });
+  assert.ok(requested.includes('https://example.com/avatar.jpg'));
+  assert.equal(result.tg.ok, false, 'Node has no canvas for web card rendering');
+  e.stop();
 });
 
 test('web engine: a current Kanoa stream triggers one real notification without phantom status items', async () => {

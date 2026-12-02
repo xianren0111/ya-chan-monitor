@@ -292,6 +292,7 @@ test('Bilibili browser room metadata drives start, title update, replay and end 
   const start = Math.floor(Date.now() / 1000) - 1800;
   let status = 0;
   let title = 'First title';
+  let face = '//img.example/avatar.jpg';
   const ctx = {
     account: { key: '7', roomId: 7, label: 'Room' }, cfg: { strategy: 'browser' }, state: {}, log: () => {},
     http: async () => { assert.fail('browser-only must not call HTTP'); },
@@ -300,10 +301,11 @@ test('Bilibili browser room metadata drives start, title update, replay and end 
       read: async (url, opts) => {
         assert.equal(url, 'https://live.bilibili.com/7');
         assert.equal(opts.partition, 'persist:bilibili');
+        assert.equal(opts.preventPlayback, true);
         return JSON.parse(vm.runInNewContext(opts.script, { window: {
           __NEPTUNE_IS_MY_WAIFU__: {
             roomInitRes: { code: 0, data: { room_id: 7000, short_id: 7, live_status: status } },
-            roomInfoRes: { code: 0, data: { room_info: { room_id: 7000, title, live_start_time: start, cover: 'https://img.example/cover.jpg' } } },
+            roomInfoRes: { code: 0, data: { room_info: { room_id: 7000, title, live_start_time: start, cover: 'https://img.example/cover.jpg' }, anchor_info: { base_info: { face } } } },
           },
         } }));
       },
@@ -317,13 +319,21 @@ test('Bilibili browser room metadata drives start, title update, replay and end 
   assert.equal(r.items[0].ts, start * 1000);
   assert.equal(r.items[0].extra.startTs, start * 1000);
   assert.deepEqual(r.items[0].images, ['https://img.example/cover.jpg']);
+  assert.equal(r.items[0].avatar, 'https://img.example/avatar.jpg');
   assert.equal((await live.check(ctx)).items.length, 0);
   title = 'Changed title';
   assert.equal((await live.check(ctx)).items[0].kind, 'live_update');
+  face = '';
   status = 2;
-  assert.equal((await live.check(ctx)).items[0].kind, 'live_end');
+  const end = (await live.check(ctx)).items[0];
+  assert.equal(end.kind, 'live_end');
+  assert.equal(end.avatar, 'https://img.example/avatar.jpg', 'the last known profile remains available when the room goes offline');
+  assert.deepEqual(end.images, ['https://img.example/cover.jpg']);
   assert.equal(ctx.state.live, false, 'replays are not active streams');
   assert.equal((await live.check(ctx)).items.length, 0);
+  status = 1;
+  const withoutAvatar = await live.check({ ...ctx, state: {} });
+  assert.equal(withoutAvatar.items[0].avatar, '', 'the stream cover is not used as a profile image');
 });
 
 test('Bilibili browser room read failures and unverified metadata never change a live state', async () => {

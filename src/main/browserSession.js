@@ -11,6 +11,18 @@ const PARTITIONS = { x: 'persist:x', bilibili: 'persist:bilibili', qq: 'persist:
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
+function isLivePlaybackRequest(details) {
+  if (details.resourceType === 'media') return true;
+  try {
+    const url = new URL(details.url);
+    if (url.hostname.toLowerCase() === 'api.live.bilibili.com' &&
+        /^\/(?:xlive\/web-room\/v[12]\/index\/getRoomPlayInfo|room\/v1\/Room\/playUrl)$/i.test(url.pathname)) return true;
+    return /\.(?:flv|m3u8|m4s|ts)(?:$|\/)/i.test(url.pathname);
+  } catch {
+    return false;
+  }
+}
+
 async function applySessionProxy(proxy, log) {
   const sessions = [
     ['default', () => session.defaultSession],
@@ -66,7 +78,14 @@ class BrowserPool {
       },
     });
     win.webContents.setUserAgent(UA);
-    const entry = { win, busy: false };
+    win.webContents.setAudioMuted(true);
+    const entry = { win, busy: false, suppressMedia: false };
+    if (key === PARTITIONS.bilibili) {
+      const webContentsId = win.webContents.id;
+      win.webContents.session.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (details, callback) => {
+        callback({ cancel: entry.suppressMedia && details.webContentsId === webContentsId && isLivePlaybackRequest(details) });
+      });
+    }
     this.windows.set(key, entry);
     return entry;
   }
@@ -102,6 +121,7 @@ class BrowserPool {
     }
     if (entry.busy) return { error: 'browser session busy' };
     entry.busy = true;
+    entry.suppressMedia = !!opts.preventPlayback;
     const wc = entry.win.webContents;
     const timeout = setTimeout(() => {
       try {
@@ -146,6 +166,22 @@ class BrowserPool {
       return { error: e.message };
     } finally {
       clearTimeout(timeout);
+      let releaseFailed = false;
+      if (opts.preventPlayback && !wc.isDestroyed()) {
+        let releaseTimer;
+        try {
+          await Promise.race([
+            wc.loadURL('about:blank'),
+            new Promise((_, reject) => { releaseTimer = setTimeout(() => reject(new Error('timeout')), 5000); }),
+          ]);
+        } catch (e) {
+          releaseFailed = true;
+          this.log(`Browser session could not release live page: ${e.message}`, 'warn');
+        } finally {
+          clearTimeout(releaseTimer);
+        }
+      }
+      entry.suppressMedia = releaseFailed;
       entry.busy = false;
     }
   }

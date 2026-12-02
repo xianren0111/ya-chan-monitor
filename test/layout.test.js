@@ -16,6 +16,24 @@ const appjs = R('app.js');
 const html = R('index.html');
 const platformHelpers = appjs.slice(appjs.indexOf('function sourceKeys('), appjs.indexOf('const fmtNum ='));
 
+test('Telegram link message checkbox reflects and saves both states', () => {
+  const start = appjs.indexOf('  const fCheck = (key, label, dflt, hint) =>', appjs.indexOf('function renderForwardGroup()'));
+  const end = appjs.indexOf('\n  const tg = [', start);
+  const changes = [];
+  const input = {};
+  const context = {
+    fw: { telegramLink: false }, el: () => input, field: (_label, node) => node,
+    saveForward: (patch) => changes.push(patch.telegramLink),
+  };
+  vm.runInNewContext(`${appjs.slice(start, end)}\nfCheck('telegramLink', '链接', false, '');`, context);
+  assert.equal(input.checked, false);
+  input.checked = true;
+  input.onchange();
+  input.checked = false;
+  input.onchange();
+  assert.deepEqual(changes, [true, false]);
+});
+
 test('watch-list summaries refresh names, platform coverage, disabled state and searchable IDs after edits', () => {
   const name = {}, platforms = {}, classes = {};
   const row = {

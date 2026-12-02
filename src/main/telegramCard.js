@@ -15,7 +15,7 @@ async function renderTelegramCard(fields) {
       const drawCard = ${drawCard.toString()};
       return (${renderCardData.toString()})(${data});
     })()`);
-    return { buffer: dataUrlBytes(image.dataUrl), type: 'image/png', coverError: image.coverError };
+    return { buffer: dataUrlBytes(image.dataUrl), type: 'image/png', coverError: image.coverError, avatarError: image.avatarError };
   } finally {
     if (!win.isDestroyed()) win.destroy();
   }

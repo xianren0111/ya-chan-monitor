@@ -206,6 +206,10 @@ stamp, so the item carries `endApprox`/`endUnknown` and the card prints「最后
 （实际结束未监测到）」. Covers are cached (`lastCover`) precisely because the API stops
 returning `user_cover` once a room goes offline — without the cache, end alerts are text-only.
 When `user_cover` is empty, the live-room `keyframe` preview is used and cached instead.
+Hidden browser windows are muted. A browser live-room read blocks common playback URL
+and media requests for that hidden webContents only, then navigates away after extraction.
+The visible login window and room metadata requests are unaffected; unrecognized playback
+requests cannot be guaranteed blocked if the site changes its player.
 
 **twitter** — strategy ladder, ordered `browser → graphql → api → syndication → rss` (v1.6.7),
 because the logged-in embedded browser is the only reliably fresh anonymous-free source;
@@ -242,6 +246,11 @@ an optional one-time handle→id verification per handle. This precedence is a b
 cache used to win, so every talent served the first talent's videos. Emits `video`, `post`
 (community posts, flagged approximate) and `live_start`/`live_end` via a player probe.
 Non-`UC`+22 ids are treated as paste damage.
+Live-page video candidates must belong to the channel's RSS feed or have matching player
+channel metadata; a manifest alone is not enough. An unverifiable candidate preserves the
+last live state and reports a warning. A persisted live state proven to belong to another
+channel is cleared without emitting a false end event. Live cards never borrow another
+video's thumbnail.
 Video RSS descriptions are omitted, including livestream archives. Existing saved video
 descriptions are hidden in the feed; titles, thumbnails, timestamps, metrics and links remain.
 The feed hides description bodies on all `video` cards, not only YouTube.
@@ -475,8 +484,14 @@ Telegram receives that image via `sendPhoto` with a short caption containing the
 type, author and original link (for example, `【直播开播】 Kanoa` followed by the room URL).
 The event label is shared with the card heading, so the alert's nature is visible without
 opening the image; post bodies are not repeated in the caption.
-Original post images or video are not embedded in the generated card; use
-the link to view them. Cards are limited to 96 body lines, with an explicit truncation
+Cards use an available profile avatar, falling back to the name initial. Bilibili live
+avatars come from already-loaded room metadata and can be retained through stream end;
+YouTube avatars are taken from community posts only when the author channel matches.
+Notifications may also reuse an archived Bilibili dynamic avatar for the exact same
+configured talent. No extra Bilibili API request is made for avatars. Missing or
+unavailable avatars fall back to the initial.
+The first available post image or live cover is embedded in the card; use the link for
+other media or video. Cards are limited to 96 body lines, with an explicit truncation
 notice directing readers to the original. Generation or upload failures are logged and
 reported as failures rather than silently sending a long text message.
 

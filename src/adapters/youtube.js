@@ -3,7 +3,7 @@
  * YouTube monitor for https://www.youtube.com/@Ya-chan
  *  - uploads come from the channel Atom feed (no API key)
  *  - player metadata distinguishes upcoming, active and archived broadcasts
- *  - /live identifies the current target; live_stream is a fallback probe
+ *  - /live candidates are checked against the channel feed or player ownership
  */
 const { xmlItems, xmlTag, xmlAttr, htmlToText } = require('../core/util');
 const { makeItem } = require('../core/item');
@@ -79,7 +79,12 @@ function broadcastInfo(data, videoId, now = Date.now()) {
     (details?.isUpcoming === true || !!slate.scheduledStartTime || scheduledStartTs > now);
   const status = upcoming ? 'upcoming' : live.isLiveNow === true || ps.status === 'LIVE' || details?.isLive === true
     ? 'live' : live.endTimestamp ? 'ended' : 'video';
-  return { status, scheduledStartTs: upcoming ? scheduledStartTs : 0, title: details?.title || '' };
+  return {
+    status,
+    scheduledStartTs: upcoming ? scheduledStartTs : 0,
+    title: details?.title || '',
+    channelId: details?.channelId || data?.microformat?.playerMicroformatRenderer?.externalChannelId || '',
+  };
 }
 
 async function videoBroadcasts(ctx, videos, prune = true) {
@@ -110,7 +115,7 @@ async function videoBroadcasts(ctx, videos, prune = true) {
   return cache;
 }
 
-async function probeLive(http, channelId, handle, broadcastsP) {
+async function probeLive(http, channelId, handle, videos, broadcastsP) {
   const probes = [];
   let manifestLive = false;
   // 1) classic live_stream endpoint: 200 + m3u8 while broadcasting
@@ -124,7 +129,7 @@ async function probeLive(http, channelId, handle, broadcastsP) {
   }
   // 2) innertube player on the /live target
   try {
-    const liveVid = await liveVideoId(http, handle, probes);
+    const liveVid = await liveVideoId(http, handle || `channel/${channelId}`, probes);
     if (liveVid) {
       let info = (await broadcastsP)?.[liveVid];
       if (!info) {
@@ -138,15 +143,23 @@ async function probeLive(http, channelId, handle, broadcastsP) {
         if (!r.ok) throw new Error(r.error || `Player HTTP ${r.status}`);
         info = broadcastInfo(r.json, liveVid);
       }
-      if (info.status === 'unknown') throw new Error(info.error || 'Broadcast metadata unavailable.');
+      if (info.error || info.status === 'unknown') throw new Error(info.error || 'Broadcast metadata unavailable.');
+      if (info.channelId && info.channelId !== channelId) {
+        probes.push({ name: 'innertube', ok: false, error: 'Live page video belongs to a different channel.' });
+        return { live: false, uncertain: true, rejectedVideoId: liveVid, probes };
+      }
+      if (!info.channelId && !videos.some((video) => video.vid === liveVid)) {
+        throw new Error('Live page video channel ownership could not be verified.');
+      }
       const live = info.status === 'live';
       probes.push({ name: 'innertube', ok: !info.error, live, status: info.status, error: info.error });
       return { live, via: 'innertube', videoId: liveVid, title: info.title, probes };
     }
   } catch (e) {
     probes.push({ name: 'innertube', ok: false, error: e.message });
+    return { live: false, uncertain: true, probes };
   }
-  return { live: manifestLive, via: manifestLive ? 'live_stream' : null, probes };
+  return { live: false, uncertain: manifestLive, probes };
 }
 
 async function liveVideoId(http, handle, probes) {
@@ -155,6 +168,7 @@ async function liveVideoId(http, handle, probes) {
     retries: 0,
     timeoutMs: 15000,
   });
+  if (!res.ok) throw new Error(res.error || `Live page HTTP ${res.status}`);
   const html = res.text || '';
   const vid = (html.match(/<link itemprop="url" content="https:\/\/www\.youtube\.com\/watch\?v=([\w-]{11})"/) || [])[1] ||
     (html.match(/"videoId":"([\w-]{11})"/) || [])[1];
@@ -316,6 +330,10 @@ function walkPosts(node, out = [], depth = 0) {
       if (att.sharedPostThumbnailSetRenderer) grab(att.sharedPostThumbnailSetRenderer);
       const poll = att.pollRenderer ? (att.pollRenderer.choices || []).map((x) => (x.pollOptionRenderer || {}).text && ((x.pollOptionRenderer || {}).text.simpleText || ((x.pollOptionRenderer || {}).text.runs || []).map(r => r.text).join(''))) : null;
       const pid = p.postId || ((timeRun.navigationEndpoint || {}).browseEndpoint || {}).canonicalBaseUrl || '';
+      const authorChannelId = p.authorEndpoint?.browseEndpoint?.browseId ||
+        p.authorText?.runs?.[0]?.navigationEndpoint?.browseEndpoint?.browseId || '';
+      const thumbnails = Array.isArray(p.authorThumbnail?.thumbnails) ? p.authorThumbnail.thumbnails : [];
+      const avatar = [...thumbnails].reverse().find((thumbnail) => /^https?:\/\//i.test(String(thumbnail?.url || '')))?.url || '';
       out.push({
         id: String(pid).replace(/^\/(post\/)?/, ''),
         text,
@@ -327,6 +345,7 @@ function walkPosts(node, out = [], depth = 0) {
         votes: parseNum((p.voteCount || {}).content || (p.voteCount || '').simpleText || ''),
         videoId: ((att.videoRenderer || {}).videoId) || '',
         url: p.postId ? `https://www.youtube.com/post/${p.postId}` : '',
+        authorChannelId, avatar,
       });
     } else {
       walkPosts(node[k], out, depth + 1);
@@ -533,6 +552,7 @@ function postItems(ctx, channelId, posts) {
         nativeId: `post:${p.id}`,
         id: `${SOURCE}:${account.key}:post:${p.id}`,
         ts: rel0 || Date.now(),
+        avatar: p.authorChannelId === channelId ? p.avatar : '',
         images: p.images || [],
         metrics: { votes: p.votes || 0 },
         extra: {
@@ -633,15 +653,31 @@ module.exports = {
     const videos = entries.slice(0, 12);
     const broadcastsP = videoBroadcasts(ctx, videos, !rssErr);
     const [liveProbe, broadcasts] = await Promise.all([
-      probeLive(http, channelId, target.handle, broadcastsP),
+      probeLive(http, channelId, target.handle, videos, broadcastsP),
       broadcastsP,
     ]);
-    const broadcasting = videos.find((video) => broadcasts[video.vid]?.status === 'live');
+    const broadcasting = videos.find((video) => {
+      const info = broadcasts[video.vid];
+      return info?.status === 'live' && !info.error && (!info.channelId || info.channelId === channelId);
+    });
     const probe = broadcasting
       ? { live: true, via: 'player', videoId: broadcasting.vid, title: broadcasts[broadcasting.vid].title || broadcasting.title }
       : liveProbe;
-    const liveThumb = videos.find((video) => video.vid === probe.videoId) || thumb;
+    const liveThumb = videos.find((video) => video.vid === probe.videoId);
+    if (probe.rejectedVideoId && state.liveVideoId === probe.rejectedVideoId) {
+      log && log(`youtube ${account.key}: discarded live state for video owned by another channel (${probe.rejectedVideoId})`);
+      state.live = false;
+      state.liveVideoId = null;
+      state.startedAt = null;
+      state.lastLiveTitle = '';
+      state.liveCover = '';
+      state.lastThumb = '';
+      state.lastSeenLiveAt = null;
+    }
     const wasLive = !!state.live;
+    const previousBroadcast = broadcasts[state.liveVideoId];
+    const uncertain = !!probe.uncertain && !(previousBroadcast && !previousBroadcast.error &&
+      ['ended', 'video'].includes(previousBroadcast.status));
     const items = [];
 
     if (probe.live && (!wasLive || state.liveVideoId !== probe.videoId)) {
@@ -652,9 +688,9 @@ module.exports = {
           accountLabel: account.label || target.label,
           kind: 'live_start',
           title: '🔴 YouTube 开播了！',
-          text: probe.title || thumb?.title || '正在直播',
-          url: `https://www.youtube.com/watch?v=${probe.videoId || (thumb && thumb.vid) || ''}`,
-          nativeId: probe.videoId || (thumb && thumb.vid) || 'live',
+          text: probe.title || liveThumb?.title || '正在直播',
+          url: `https://www.youtube.com/watch?v=${probe.videoId}`,
+          nativeId: probe.videoId,
           ts: Date.now(),
           live: true,
           images: liveThumb ? [liveThumb.thumb] : [],
@@ -664,12 +700,15 @@ module.exports = {
       state.live = true;
       state.liveVideoId = probe.videoId;
       state.startedAt = Date.now();
+      state.lastLiveTitle = probe.title || liveThumb?.title || '';
+      state.lastThumb = '';
+      state.liveCover = '';
       if (liveThumb && liveThumb.thumb) {
         state.lastThumb = liveThumb.thumb;
         state.liveCover = liveThumb.thumb;
       }
       state.lastSeenLiveAt = Date.now();
-    } else if (!probe.live && wasLive) {
+    } else if (!probe.live && !uncertain && wasLive) {
       items.push(
         makeItem({
           source: SOURCE,
@@ -698,7 +737,10 @@ module.exports = {
       state.liveVideoId = null;
       state.startedAt = null;
     }
-    if (probe.live && state.liveVideoId) state.lastLiveTitle = probe.title || state.lastLiveTitle;
+    if (probe.live && state.liveVideoId) {
+      state.lastLiveTitle = probe.title || state.lastLiveTitle;
+      state.lastSeenLiveAt = Date.now();
+    }
 
     // new videos / streams from the feed
     state.seen = state.seen || {};
@@ -733,20 +775,26 @@ module.exports = {
       );
     }
     const postsRes = postsP ? await postsP : { posts: [], hasMore: false };
+    const ownAvatar = (postsRes.posts || []).find((post) => post.authorChannelId === channelId && post.avatar);
+    if (ownAvatar) state.channelAvatar = { channelId, url: ownAvatar.avatar };
+    const avatar = state.channelAvatar?.channelId === channelId ? state.channelAvatar.url : '';
+    if (avatar) for (const item of items) if (!item.avatar) item.avatar = avatar;
     if (postsRes.posts && postsRes.posts.length) items.push(...postItems(ctx, channelId, postsRes.posts));
     if (first) state.seeded = true;
     state.snapshot = {
-      live: probe.live,
+      live: !!state.live,
       latest: thumb ? { title: thumb.title, url: `https://www.youtube.com/watch?v=${thumb.vid}`, ts: thumb.published, views: thumb.views } : null,
       probes: probe.probes || [],
     };
     return {
       items,
-      live: probe.live,
-      ok: !rssErr,
+      live: !!state.live,
+      ok: !rssErr && !uncertain,
       channelId,
       detail: rssErr
         ? `订阅源失败：${String(rssErr.message).slice(0, 40)}`
+        : uncertain
+        ? '直播状态无法核实'
         : probe.live
         ? 'LIVE 正在直播'
         : emptyChannel && !items.length
@@ -760,6 +808,7 @@ module.exports = {
           : emptyChannel && !items.length
           ? '频道存在但没有公开视频（或全部为成员专享），因此没有新内容可提醒'
           : '') ||
+        (uncertain ? '直播页面的视频归属或状态无法核实，保留上次直播状态；请稍后重试。' : '') ||
         (!probe.live && probe.probes && probe.probes.every((p) => p.ok === false) ? 'YouTube 检测接口受限，仅用 RSS 判断新视频' : '') ||
         (Object.values(broadcasts).some((video) => video.error) ? '部分视频的直播或预约状态未能核实，将在后续检查中重试' : '') ||
         (postsWanted && postsRes.error ? `社区帖子获取失败：${postsRes.error}` : ''),

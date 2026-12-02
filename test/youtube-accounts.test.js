@@ -204,6 +204,89 @@ test('verified upcoming player metadata overrides an unrelated manifest on the l
   assert.deepEqual(result.items.map((item) => item.kind), ['live_upcoming']);
 });
 
+test('a recommended live video from another channel is not attributed to the monitored channel', async () => {
+  const base = recorder();
+  const state = {};
+  const ctx = {
+    account: { ...YA }, cfg: { includePosts: false }, state, log() {},
+    http: async (url, opts) => {
+      if (url.includes('live_stream?')) return { ok: true, text: 'unrelated/index.m3u8' };
+      if (url.endsWith('/live')) return { ok: true, text: '"videoId":"BBBBBBBBBBB"' };
+      if (url.includes('/youtubei/v1/player')) {
+        const id = JSON.parse(opts.body).videoId;
+        return { ok: true, json: { videoDetails: {
+          videoId: id, channelId: id === 'BBBBBBBBBBB' ? OTHER.key : YA.key,
+          title: id === 'BBBBBBBBBBB' ? 'Unrelated chess stream' : 'Previous stream',
+          isLive: id === 'BBBBBBBBBBB',
+        } } };
+      }
+      return base.http(url, opts);
+    },
+  };
+  const result = await yt.check(ctx);
+  assert.equal(result.live, false);
+  assert.equal(result.ok, false);
+  assert.match(result.hint, /无法核实/);
+  assert.ok(!result.items.some((item) => item.kind === 'live_start'));
+  assert.equal(state.snapshot.probes.find((p) => p.name === 'innertube').error, 'Live page video belongs to a different channel.');
+
+  state.live = true;
+  state.liveVideoId = 'CCCCCCCCCCC';
+  state.lastLiveTitle = 'Previously observed live';
+  const uncertain = await yt.check(ctx);
+  assert.equal(uncertain.live, true, 'an unverifiable page must not invent an end event');
+  assert.ok(!uncertain.items.some((item) => item.kind === 'live_end'));
+
+  state.liveVideoId = 'BBBBBBBBBBB';
+  const corrected = await yt.check(ctx);
+  assert.equal(corrected.live, false, 'a persisted state proven to belong to another channel is cleared');
+  assert.equal(state.liveVideoId, null);
+  assert.ok(!corrected.items.some((item) => item.kind === 'live_end'), 'do not emit an end for a false start');
+});
+
+test('live page candidates need verifiable ownership and never borrow a different video thumbnail', async () => {
+  const base = recorder();
+  let owner = '';
+  const ctx = {
+    account: { ...YA }, cfg: { includePosts: false }, state: {}, log() {},
+    http: async (url, opts) => {
+      if (url.endsWith('/live')) return { ok: true, text: '"videoId":"BBBBBBBBBBB"' };
+      if (url.includes('/youtubei/v1/player')) {
+        const id = JSON.parse(opts.body).videoId;
+        return { ok: true, json: { videoDetails: {
+          videoId: id, channelId: id === 'BBBBBBBBBBB' ? owner : YA.key,
+          title: id === 'BBBBBBBBBBB' ? 'Current stream' : 'Previous stream',
+          isLive: id === 'BBBBBBBBBBB',
+        } } };
+      }
+      return base.http(url, opts);
+    },
+  };
+  const unknown = await yt.check(ctx);
+  assert.equal(unknown.live, false);
+  assert.match(unknown.hint, /无法核实/);
+  owner = YA.key;
+  const verified = await yt.check(ctx);
+  const live = verified.items.find((item) => item.kind === 'live_start');
+  assert.equal(verified.live, true);
+  assert.equal(live.nativeId, 'BBBBBBBBBBB');
+  assert.equal(live.text, 'Current stream');
+  assert.deepEqual(live.images, [], 'an unrelated RSS thumbnail must not be used');
+});
+
+test('a manifest without a verified video does not produce a live notification', async () => {
+  const base = recorder();
+  const result = await yt.check({
+    account: { ...YA }, cfg: { includePosts: false }, state: {}, log() {},
+    http: async (url, opts) => url.includes('live_stream?')
+      ? { ok: true, text: 'unrelated/index.m3u8' }
+      : base.http(url, opts),
+  });
+  assert.equal(result.live, false);
+  assert.equal(result.ok, false);
+  assert.ok(!result.items.some((item) => item.kind === 'live_start'));
+});
+
 test('initial RSS classification uses at most three concurrent player requests', async () => {
   const base = recorder();
   let active = 0;
