@@ -83,6 +83,7 @@ function placeLabel(f) {
   if (src === 'bilibiliLive') return room ? `B站 · 房间 ${room}` : 'B站直播';
   if (src === 'bilibiliDynamic') return 'B站动态';
   if (src === 'youtube') return f.handle ? `YouTube · ${f.handle}` : 'YouTube';
+  if (src === 'twitch') return f.accountId ? `Twitch · @${f.accountId}` : 'Twitch';
   if (src === 'twitter') return f.handle ? `X · @${String(f.handle).replace(/^@/, '')}` : 'X';
   if (src === 'missevan') return room ? `猫耳FM · 房间 ${room}` : '猫耳FM';
   if (src === 'qq') return 'QQ 频道';
@@ -136,7 +137,7 @@ function alertCaption(f = {}) {
   // 「🔴 B站开播了！」 which would duplicate the event line - keep only useful text
   // Adapters often set a generic title (「🔴 B站开播了！」/「图片动态」) that only restates the
   // event line, while the real stream/post title sits in text. Prefer real content.
-  const GENERIC = /^[\s\p{So}\p{Sc}\p{Cs}]*(B站|YouTube|猫耳)?(直播|小站)?(开播了?|已?下播|结束|信息?更新|图片动态|动态|图文|视频)?[！!。]?$/u;
+  const GENERIC = /^[\s\p{So}\p{Sc}\p{Cs}]*(B站|YouTube|Twitch|猫耳)?\s*(直播|小站)?(开播了?|已?下播|结束|信息?更新|图片动态|动态|图文|视频)?[！!。]?$/u;
   const GENERIC_WORDS = /^(图片动态|动态|图文|视频|转发|开播提醒|直播预约|B站开播了|B站直播结束|YouTube 开播了|猫耳开播)$/u;
   const isGenericTitle = !title || GENERIC.test(title) || GENERIC_WORDS.test(title.trim());
   const body = String(f.text || '').trim();
@@ -595,7 +596,7 @@ class TelegramBot {
       '/mute 30 静音 30 分钟（0 = 取消静音）',
       '/help 本说明',
       '',
-      '来源可写 x / bili / yt / qq / ms 或完整 key。',
+      '来源可写 x / bili / yt / twitch / qq / ms 或完整 key。',
     ].join('\n');
   }
 
@@ -608,6 +609,7 @@ class TelegramBot {
     live: 'bilibiliLive',
     yt: 'youtube',
     youtube: 'youtube',
+    twitch: 'twitch',
     qq: 'qq',
     ms: 'missevan',
     missevan: 'missevan',

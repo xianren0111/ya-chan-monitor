@@ -898,6 +898,7 @@ ipcMain.handle('browser:login', async (_e, key) => {
   const urls = {
     x: 'https://x.com/login',
     bilibili: 'https://www.bilibili.com/',
+    twitch: 'https://www.twitch.tv/',
     qq: manager.settings.qq.sessionUrl || 'https://pd.qq.com/',
     missvan: 'https://www.missevan.com/',
   };
@@ -905,7 +906,7 @@ ipcMain.handle('browser:login', async (_e, key) => {
     browser.openLogin(key, urls[key] || urls.bilibili, async (partition) => {
       manager.log(`Browser session completed (${partition})`);
       await syncCookies();
-      const src = key === 'x' ? 'twitter' : key === 'bilibili' ? 'bilibiliDynamic' : key === 'missvan' ? 'missevan' : 'qq';
+      const src = key === 'x' ? 'twitter' : key === 'bilibili' ? 'bilibiliDynamic' : key === 'twitch' ? 'twitch' : key === 'missvan' ? 'missevan' : 'qq';
       manager.check(src);
       resolve({ ok: true, partition });
     });
@@ -962,7 +963,7 @@ ipcMain.handle('talent:hydrate', async (_e, row) => {
     const res = await addFromText(require('../core/util').http, manager.settings.talents, String(text || ''));
     if (res.error) return res;
     manager.saveSettings({ talents: res.talents });
-    for (const src of ['bilibiliDynamic', 'bilibiliLive', 'twitter', 'youtube', 'qq', 'missevan']) {
+    for (const src of ['bilibiliDynamic', 'bilibiliLive', 'twitter', 'youtube', 'twitch', 'qq', 'missevan']) {
       if (manager.settings[src].enabled) manager.check(src);
     }
     return { ok: true, row: res.row, notes: res.notes, updated: res.updated, talents: manager.settings.talents };

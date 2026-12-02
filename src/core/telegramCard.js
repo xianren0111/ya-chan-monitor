@@ -27,7 +27,7 @@ function cardFields(fields) {
   const title = String(f.title || '').trim();
   const text = String(f.text || '').trim();
   const genericLiveTitle = /^live_(?:start|end)$/.test(f.kind || '') &&
-    /^(?:🔴|⏹)?\s*(?:B站|YouTube|猫耳)?(?:直播)?(?:开播了?|已?下播|结束)[！!。]?$/u.test(title);
+    /^(?:🔴|⏹)?\s*(?:B站|YouTube|Twitch|猫耳)?\s*(?:直播)?(?:开播了?|已?下播|结束)[！!。]?$/u.test(title);
   return {
     heading, name: decodedName, event, kind: f.kind || '',
     body: title && text && !genericLiveTitle && !text.includes(title) ? `${title}\n\n${text}` : text || title || '（无文字内容）',

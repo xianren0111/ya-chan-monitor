@@ -17,6 +17,7 @@ const TALENTS = [
     xHandles: ['yahchan88', 'yaaahchan888'],
     youtubeHandle: '@Ya-chan',
     youtubeChannelId: 'UC5k7bnDqybM_etGKfVMXWvQ',
+    twitchHandle: 'yaaaaaachan',
     missEvanId: 37680929,
     // verified via fm.missevan.com/api/v2/live/869215180 -> creator_id 37680929
     missEvanRoom: 869215180,
@@ -77,6 +78,16 @@ function deriveAccounts(talents) {
         label: `${t.name} (${t.youtubeHandle || t.youtubeChannelId})`,
         handle: t.youtubeHandle,
         channelId: t.youtubeChannelId,
+        talent: t.key,
+        enabled: true,
+      })),
+    twitch: list
+      .filter((t) => t.twitchHandle)
+      .map((t) => ({
+        key: handle(t.twitchHandle).toLowerCase(),
+        username: handle(t.twitchHandle).toLowerCase(),
+        label: `${t.name} · Twitch`,
+        talentName: t.name,
         talent: t.key,
         enabled: true,
       })),
@@ -270,8 +281,8 @@ async function addFromText(http, talents, text) {
   }
   if (!rec.name && rec.xHandles[0]) rec.name = '@' + rec.xHandles[0];
   if (!rec.name && parsed.name) rec.name = parsed.name;
-  if (!rec.biliUid && !rec.biliRoom && !rec.xHandles.length && !rec.youtubeHandle && !rec.youtubeChannelId && !rec.qqChannel) {
-    return { error: '没有识别出任何可监视的账号（支持 B站空间/直播间、X、YouTube、QQ 频道链接或数字 ID）', notes };
+  if (!rec.biliUid && !rec.biliRoom && !rec.xHandles.length && !rec.youtubeHandle && !rec.youtubeChannelId && !rec.twitchHandle && !rec.qqChannel) {
+    return { error: '没有识别出任何可监视的账号（支持 B站空间/直播间、X、YouTube、Twitch、QQ 频道链接或数字 ID）', notes };
   }
   const merged = mergeTalent(talents, rec);
   if (merged.mergedInto && merged.mergedInto !== merged.row.key)

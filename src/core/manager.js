@@ -87,6 +87,7 @@ const ADAPTERS = [
   require('../adapters/bilibiliDynamic'),
   require('../adapters/bilibiliLive'),
   require('../adapters/youtube'),
+  require('../adapters/twitch'),
   require('../adapters/qqChannel'),
   require('../adapters/missevan'),
 ];
@@ -511,7 +512,7 @@ class Manager {
         const entry = { key: account.key, label: account.label || account.key, talent: account.talent || null };
         try {
           let res = await this.runPlatformTask(source, () => a.check(ctx));
-          if (source === 'bilibiliLive') res = this.withPendingLiveStart(res);
+          if (source === 'bilibiliLive' || source === 'twitch') res = this.withPendingLiveStart(res, source);
           if (account.talent) for (const it of res.items || []) it.talent = it.talent || account.talent;
         // 窗口过滤：常规轮询只收录最近 backfillDays 天内的内容；更早的只有用户
         // 主动点「载入更早」时才写入（loadOlder 走另一条路径，不受此限制）
@@ -523,7 +524,7 @@ class Manager {
           for (const it of res.items) {
             const t = Number(it.ts) || 0;
             // 未知时间(=刚收到的)保留；明确早于窗口的丢弃
-            const currentLive = source === 'bilibiliLive' && it.kind === 'live_start' && it.live && it.extra?.currentLive;
+            const currentLive = (source === 'bilibiliLive' || source === 'twitch') && it.kind === 'live_start' && it.live && it.extra?.currentLive;
             if (t && t < floor && !it.extra?.timeUnknown && !currentLive) dropped++;
             else keep.push(it);
           }
@@ -619,9 +620,9 @@ class Manager {
     return { items: fresh, status: st };
   }
 
-  withPendingLiveStart(result) {
+  withPendingLiveStart(result, source = 'bilibiliLive') {
     const item = result.liveStartItem;
-    if (!item || this.state.bilibiliLiveAlerts?.[item.accountId] === item.id ||
+    if (!item || this.state[`${source}Alerts`]?.[item.accountId] === item.id ||
         (result.items || []).some((existing) => existing.id === item.id)) return result;
     return { ...result, items: [...(result.items || []), item] };
   }
@@ -636,8 +637,9 @@ class Manager {
       const it = makeItem(raw);
       if (!it.nativeId && !it.url) continue;
       const key = it.id;
-      if (source === 'bilibiliLive' && it.kind === 'live_start' && it.live && it.extra?.currentLive) {
-        const alerted = this.state.bilibiliLiveAlerts || (this.state.bilibiliLiveAlerts = {});
+      if ((source === 'bilibiliLive' || source === 'twitch') && it.kind === 'live_start' && it.live && it.extra?.currentLive) {
+        const alertKey = `${source}Alerts`;
+        const alerted = this.state[alertKey] || (this.state[alertKey] = {});
         if (alerted[it.accountId] === key) continue;
         this.mergeItem(it, source);
         const current = this.items.find((item) => item.id === key);
@@ -1053,7 +1055,7 @@ class Manager {
    *  - 无视 since_id / offset / continuation 等增量游标（先清空再拉）；
    *  - 绕过 seen 去重的"跳过"分支：本地条目丢了也会重新写回；
    *  - 已存在的条目做字段刷新，不重复插入，也不动用户的 已读/收藏 状态；
-   *  - 历史全程静默；当前 B站直播尚未提醒时补发一次开播提醒；
+   *  - 历史全程静默；当前 B站或 Twitch 直播尚未提醒时补发一次开播提醒；
    *  - 只写窗口内的行，绝不删除窗口外的历史数据。
    *
    * 用途：怀疑本地资料丢失/损坏后的重建，或长时间没运行后的补齐。
@@ -1182,9 +1184,9 @@ class Manager {
     try {
       // pass 1: newest page. Cursors are empty, so this yields a full page (not a delta)
       let first = await this.runPlatformTask(src, () => a.check(ctx));
-      if (src === 'bilibiliLive') first = this.withPendingLiveStart(first);
+      if (src === 'bilibiliLive' || src === 'twitch') first = this.withPendingLiveStart(first, src);
       take(this._window(first.items || [], days));
-      if (src === 'bilibiliLive' && first.liveStartItem) {
+      if ((src === 'bilibiliLive' || src === 'twitch') && first.liveStartItem) {
         if (account.talent) first.liveStartItem.talent = account.talent;
         this.publish(this.accept([first.liveStartItem], src, false));
       }
@@ -1480,8 +1482,9 @@ class Manager {
   liveBoard() {
     const rows = [];
     for (const a of ADAPTERS) {
-      if (!['bilibiliLive', 'youtube', 'missevan'].includes(a.source)) continue;
+      if (!['bilibiliLive', 'youtube', 'missevan', 'twitch'].includes(a.source)) continue;
       const cfg = this.cfgFor(a.source);
+      if (a.source === 'twitch' && !(cfg.accounts || []).length) continue;
       const accounts = cfg.accounts && cfg.accounts.length ? cfg.accounts : [{ key: a.source, label: a.label }];
       for (const acc of accounts) {
         const st = this.stateFor(a.source, acc.key || 'default');
@@ -1491,9 +1494,9 @@ class Manager {
           accountKey: acc.key,
           talent: acc.talent || null,
           live: !!st.live,
-          startedAt: st.liveStartTs || st.startedAt || null,
+          startedAt: a.source === 'twitch' ? null : st.liveStartTs || st.startedAt || null,
           // the previous session, so the board can prove a stream has actually ended
-          lastStart: st.liveStartTs || st.lastStart || null,
+          lastStart: a.source === 'twitch' ? null : st.liveStartTs || st.lastStart || null,
           lastEnd: st.lastEnd || null,
           lastSeenLiveAt: st.lastSeenLiveAt || null,
           endUnknown: !st.lastEnd && !!st.liveStartTs && !st.live,
@@ -1506,7 +1509,9 @@ class Manager {
 
           online: st.snapshot?.online || 0,
           url:
-            a.source === 'missevan'
+            a.source === 'twitch'
+              ? `https://www.twitch.tv/${acc.username || acc.key}`
+              : a.source === 'missevan'
               ? (st.snapshot?.url || (acc.roomId || st.discoveredRoom ? `https://fm.missevan.com/live/${acc.roomId || st.discoveredRoom}` : `https://www.missevan.com/${acc.missEvanId || acc.key}/`))
               : a.source === 'bilibiliLive'
               ? `https://live.bilibili.com/${acc.roomId || acc.key}`

@@ -34,7 +34,7 @@ decision lives, and which parts are verified versus assumed.
 
 ## 1. What the application does
 
-A single-user监视器 for a set of VTuber accounts ("talents"). It watches six content sources,
+A single-user监视器 for a set of VTuber accounts ("talents"). It watches seven content sources,
 merges them into one local archive, and pushes alerts to the user's desktop, phone, or Telegram.
 
 | Source | `source` key | What it detects | Auth needed |
@@ -43,6 +43,7 @@ merges them into one local archive, and pushes alerts to the user's desktop, pho
 | Bilibili live rooms | `bilibiliLive` | 开播 / 下播, title, viewers, cover | none |
 | X (Twitter) | `twitter` | new posts, images, metrics | logged-in embedded browser (recommended), or cookie/API |
 | YouTube | `youtube` | new videos, 社区帖子, live start/end | none |
+| Twitch | `twitch` | live start/end via channel page | desktop browser; login may be needed |
 | MissEvan 猫耳FM | `missevan` | new 声音/剧集/音单, live room state | none |
 | QQ 频道/消息 | `qq` | chat messages (push-only source) | bot credentials, local bridge, or clipboard |
 
@@ -107,6 +108,7 @@ Measurements from v1.6.9 (`wc -l`):
 | `src/main/browserSession.js` | 188 | hidden browser windows, scripted page reads |
 | `src/core/history.js` | 176 | 「载入更早」 paging engine |
 | `src/adapters/bilibiliLive.js` | 175 | room status probe, start/end/duration bookkeeping |
+| `src/adapters/twitch.js` | — | desktop browser channel status and live transitions |
 | `src/core/parse.js` | 161 | robust JSON-ish extraction for hostile HTML/JS payloads |
 | `src/main/mobileServer.js` | 157 | LAN reader + QQ push endpoint |
 | `src/main/qqBridge.js` | 140 | local HTTP bridge (`:8789`) the Windows helpers POST to |

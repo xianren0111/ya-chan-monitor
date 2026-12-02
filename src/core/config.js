@@ -65,6 +65,11 @@ const DEFAULTS = {
     liveStrategies: ['live_stream', 'innertube', 'html'],
     accounts: [],
   },
+  twitch: {
+    enabled: true,
+    intervalMs: 120000,
+    accounts: [],
+  },
   network: {
     // empty = direct connection (what the app did before). Bilibili/YouTube work like
     // this in most regions; X usually cannot, because api.x.com is unreachable directly
@@ -170,6 +175,7 @@ function samePerson(a, b) {
   const eq = (x, y) => x && y && String(x) === String(y);
   if (eq(a.biliUid, b.biliUid)) return true;
   if (eq(a.biliRoom, b.biliRoom)) return true;
+  if (a.twitchHandle && b.twitchHandle && String(a.twitchHandle).toLowerCase() === String(b.twitchHandle).toLowerCase()) return true;
   return (a.xHandles || []).some((h) => (b.xHandles || []).some((x) => x.toLowerCase() === String(h).toLowerCase()));
 }
 
@@ -198,6 +204,7 @@ function dedupeTalents(list) {
     keep.biliRoom = keep.biliRoom || t.biliRoom;
     keep.youtubeHandle = keep.youtubeHandle || t.youtubeHandle;
     keep.youtubeChannelId = keep.youtubeChannelId || t.youtubeChannelId;
+    keep.twitchHandle = keep.twitchHandle || t.twitchHandle;
     keep.qqChannel = keep.qqChannel || t.qqChannel;
     keep.xHandles = [...new Set([...(keep.xHandles || []), ...(t.xHandles || [])])];
     keep.enabled = keep.enabled !== false && t.enabled !== false ? true : keep.enabled !== false;
@@ -251,13 +258,16 @@ function normalize(user) {
   );
   const derived = deriveAccounts(cfg.talents);
   cfg.mobile.port = Math.max(1024, Math.min(65535, Number(cfg.mobile.port) || 8790));
-  for (const key of ['twitter', 'bilibiliDynamic', 'bilibiliLive', 'youtube', 'qq', 'missevan']) {
+  for (const key of ['twitter', 'bilibiliDynamic', 'bilibiliLive', 'youtube', 'twitch', 'qq', 'missevan']) {
     const s = cfg[key];
     const min = key === 'qq' ? 0 : 15000;
     s.enabled = !!s.enabled;
     if (key !== 'qq') s.intervalMs = Math.max(min, Number(s.intervalMs) || DEFAULTS[key].intervalMs);
     const legacy = s.accounts || (key === 'bilibiliLive' ? s.rooms : null) || [];
-    const merged = mergeAccounts(derived[key], legacy).filter((a) => a.enabled !== false);
+    const overrides = key === 'twitch'
+      ? legacy.filter((a) => !a.talent || derived.twitch.some((d) => d.key === a.key))
+      : legacy;
+    const merged = mergeAccounts(derived[key], overrides).filter((a) => a.enabled !== false);
     // two people pointing at the same account would double-poll one feed and the second
     // one's rows would be deduped away forever - keep one entry and remember both names
     const uniq = new Map();

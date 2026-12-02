@@ -102,6 +102,22 @@ function browserFor(pages, terminal = '', session = {}, onLoad) {
   return { browser: new module.exports.BrowserPool(), windows, contents, applySessionProxy: module.exports.applySessionProxy };
 }
 
+test('browser reads wait for a page condition, not just an early selector', async () => {
+  const { browser } = browserFor([]);
+  try {
+    const result = await browser.read('https://example.com', {
+      partition: 'persist:x',
+      waitSelector: 'main h2',
+      waitExpression: '(window.checks = (window.checks || 0) + 1) >= 2',
+      waitMs: 2000,
+      script: 'JSON.stringify({checks: window.checks})',
+    });
+    assert.equal(result.checks, 2);
+  } finally {
+    await browser.destroy();
+  }
+});
+
 test('hidden live reads mute audio, block playback only in their own window, and release the page', async () => {
   let handler;
   const requests = [
@@ -164,6 +180,31 @@ test('a live page release failure is logged and keeps playback blocking active',
     let cancel;
     handler({ url: 'https://cdn.example/live.flv', resourceType: 'xhr', webContentsId: 900 }, (r) => { cancel = r.cancel; });
     assert.equal(cancel, true);
+  } finally {
+    await browser.destroy();
+  }
+});
+
+test('Twitch hidden reads block stream hosts without blocking channel metadata or other windows', async () => {
+  let handler;
+  const decisions = [];
+  const session = { webRequest: { onBeforeRequest: (_filter, listener) => { handler = listener; } } };
+  const { browser, contents } = browserFor([], '', session, (url) => {
+    if (url === 'about:blank') return;
+    for (const [requestUrl, id] of [
+      ['https://usher.ttvnw.net/api/channel/hls/user.m3u8', 900],
+      ['https://video-weaver.test.hls.ttvnw.net/v1/segment', 900],
+      ['https://gql.twitch.tv/gql', 900],
+      ['https://usher.ttvnw.net/api/channel/hls/user.m3u8', 901],
+    ]) handler({ url: requestUrl, resourceType: 'xhr', webContentsId: id }, (result) => decisions.push(result.cancel));
+  });
+  try {
+    const result = await browser.read('https://www.twitch.tv/user', {
+      partition: 'persist:twitch', preventPlayback: true, script: 'JSON.stringify({ok: true})',
+    });
+    assert.equal(result.ok, true);
+    assert.equal(contents[0].muted, true);
+    assert.deepEqual(decisions, [true, true, false, false]);
   } finally {
     await browser.destroy();
   }
@@ -335,7 +376,7 @@ test('image and scraping sessions all receive the proxy and finish before config
   let completed = false;
   const proxy = 'http://127.0.0.1:7890';
   const task = applySessionProxy(proxy, () => assert.fail('unexpected proxy failure')).then(() => { completed = true; });
-  assert.deepEqual(calls.map((call) => call.key), ['default', 'persist:x', 'persist:bilibili', 'persist:qq', 'persist:missevan']);
+  assert.deepEqual(calls.map((call) => call.key), ['default', 'persist:x', 'persist:bilibili', 'persist:twitch', 'persist:qq', 'persist:missevan']);
   assert.ok(calls.every(({ config }) => config.mode === 'fixed_servers' && config.proxyRules === proxy));
   await Promise.resolve();
   assert.equal(completed, false);
@@ -355,7 +396,7 @@ test('clearing the proxy restores system routing and logs session failures', asy
     fromPartition: () => ({ setProxy: async (config) => { modes.push(config.mode); } }),
   });
   await applySessionProxy('', (message, level) => logs.push({ message, level }));
-  assert.equal(modes.length, 5);
+  assert.equal(modes.length, 6);
   assert.ok(modes.every((mode) => mode === 'system'));
   assert.equal(logs.length, 1);
   assert.match(logs[0].message, /default.*proxy configuration rejected/);

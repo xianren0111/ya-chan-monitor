@@ -12,9 +12,9 @@
 
 默认监控名单包括以下人员，可在「设置 → 监控名单」中新增或移除：
 
-| 人员 | B站动态 | B站直播 | X | YouTube | QQ 频道 |
-| --- | --- | --- | --- | --- | --- |
-| **やーちゃん / Ya-chan** | `1377545740` | `25760587` | `@yahchan88`, `@yaaahchan888` | `@Ya-chan` | 本地推送桥 |
+| 人员 | B站动态 | B站直播 | X | YouTube | Twitch | QQ 频道 |
+| --- | --- | --- | --- | --- | --- | --- |
+| **やーちゃん / Ya-chan** | `1377545740` | `25760587` | `@yahchan88`, `@yaaahchan888` | `@Ya-chan` | `yaaaaaachan` | 本地推送桥 |
 
 第六个来源：**MissEvan / 猫耳FM**（`https://www.missevan.com/<主页id>/`，例：Ya酱 `37680929`）。
 
@@ -31,6 +31,7 @@
 | MissEvan | 三个信息流按 `page` 游标翻页；缺日期时标记时间未知 |
 | Bilibili 直播 | 监控名单中的每个 `biliRoom` | 公开房间 API · **内置浏览器网页读取**（开播/下播状态机） |
 | YouTube | 监控名单中的每个 `youtubeHandle` | 频道 RSS（新视频/开播）+ 三重直播探测 |
+| Twitch 直播 | 监控名单中的每个 `twitchHandle` | 桌面内置浏览器读取频道页（开播/下播） |
 | QQ 消息 / 频道 | 你所在的群与频道 | 剪贴板捕获 / 本机辅助脚本 / 官方网关 / REST |
 | MissEvan 猫耳FM | 主页 `user_id` | `/person/getusersound`、`/dramaapi/getuserdramas`、`/person/getuseralbum`（公开接口）+ 内置浏览器会话 |
 
@@ -153,6 +154,7 @@ https://space.bilibili.com/1377545740/dynamic    → B站动态
 https://live.bilibili.com/25760587              → B站直播间，同时解析主播 UID 和名称
 https://x.com/some_vtuber                       → X 账号，可一行多个或逗号分隔
 https://www.youtube.com/@SomeChannel            → YouTube
+https://www.twitch.tv/yaaaaaachan               → Twitch 频道
 https://qun.qq.com/channels.html#/channel/123   → QQ 频道 ID
 1377545740 25760587                             → 纯数字，查询接口后判断是 UID 还是房间号
 新人酱 https://live.bilibili.com/9999           → 可混合输入，首行非链接文字作为显示名
@@ -169,6 +171,20 @@ https://qun.qq.com/channels.html#/channel/123   → QQ 频道 ID
 - **名单搬迁**：支持移除、新增一行、复制名单 JSON，以及从导出文件导入。
 
 新增人员后，各来源会立即生成对应账号及状态行，无需重复配置。
+
+### Twitch 直播
+
+在监控名单中填写 Twitch 用户名，或粘贴频道链接；默认将 `yaaaaaachan`
+配置在やーちゃん名下。设置中的「Twitch 直播」可启停监视、调整轮询间隔
+（默认 120 秒）或打开内置浏览器登录。首次发现正在直播时也会提醒。
+只读取桌面内置浏览器中的频道页（包括频道头像上的 LIVE 标识），不额外调用 Twitch API；
+网页自身仍会发送请求。头像没有 LIVE 标识时不会单凭这一点判断下播。
+隐藏窗口静音，并尽量阻止播放器下载，检查后离开频道页。
+网页结构变化、访问受阻或状态不明确时会报错并保留上次状态，不当作下播。
+如果提示未找到直播状态，请在内置浏览器打开频道检查是否需要登录或有访问限制；
+选择器超时本身并不证明网络不可达。
+网页模式不支持网页版、安卓和无界面模式，也不提供历史直播记录；
+由于网页未提供可靠的开播和结束时间，通知不会推测直播时长。
 
 ## 3. QQ 频道：不依赖第三方桥的接入方式
 

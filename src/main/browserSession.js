@@ -7,7 +7,7 @@
  */
 const { BrowserWindow, session } = require('electron');
 
-const PARTITIONS = { x: 'persist:x', bilibili: 'persist:bilibili', qq: 'persist:qq', missevan: 'persist:missevan' };
+const PARTITIONS = { x: 'persist:x', bilibili: 'persist:bilibili', twitch: 'persist:twitch', qq: 'persist:qq', missevan: 'persist:missevan' };
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
@@ -15,6 +15,8 @@ function isLivePlaybackRequest(details) {
   if (details.resourceType === 'media') return true;
   try {
     const url = new URL(details.url);
+    const host = url.hostname.toLowerCase();
+    if (host === 'usher.ttvnw.net' || host.endsWith('.hls.ttvnw.net')) return true;
     if (url.hostname.toLowerCase() === 'api.live.bilibili.com' &&
         /^\/(?:xlive\/web-room\/v[12]\/index\/getRoomPlayInfo|room\/v1\/Room\/playUrl)$/i.test(url.pathname)) return true;
     return /\.(?:flv|m3u8|m4s|ts)(?:$|\/)/i.test(url.pathname);
@@ -80,7 +82,7 @@ class BrowserPool {
     win.webContents.setUserAgent(UA);
     win.webContents.setAudioMuted(true);
     const entry = { win, busy: false, suppressMedia: false };
-    if (key === PARTITIONS.bilibili) {
+    if (key === PARTITIONS.bilibili || key === PARTITIONS.twitch) {
       const webContentsId = win.webContents.id;
       win.webContents.session.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (details, callback) => {
         callback({ cancel: entry.suppressMedia && details.webContentsId === webContentsId && isLivePlaybackRequest(details) });
@@ -91,8 +93,8 @@ class BrowserPool {
   }
 
   /**
-   * Load `url`, wait for `waitSelector`, then evaluate `script` (must return a
-   * JSON string or a plain value). Optionally scroll N times to inflate lazy lists.
+   * Load `url`, wait for `waitSelector` or `waitExpression`, then evaluate `script`
+   * (must return a JSON string or a plain value). Optionally scroll N times.
    * `captureEachScroll` evaluates the script before scrolling and after each pass,
    * so scripts can accumulate rows from virtualized timelines.
    * `scrollViewport` advances through visible cards instead of jumping to the bottom.
@@ -135,9 +137,9 @@ class BrowserPool {
         if (!/ERR_ABORTED/.test(e.message)) throw e;
       });
       if (wc.isDestroyed()) throw new Error('browser window was closed');
-      if (opts.waitSelector) {
-        await waitFor(wc, opts.waitSelector, opts.waitMs || 20000).catch((e) => {
-          throw new Error(`selector not found: ${opts.waitSelector} (${e.message})`);
+      if (opts.waitSelector || opts.waitExpression) {
+        await waitFor(wc, opts.waitSelector, opts.waitMs || 20000, opts.waitExpression).catch((e) => {
+          throw new Error(`selector not found: ${opts.waitSelector || 'page condition'} (${e.message})`);
         });
       }
       if (opts.captureEachScroll && opts.script) {
@@ -228,13 +230,13 @@ class BrowserPool {
   }
 }
 
-function waitFor(wc, selector, ms) {
+function waitFor(wc, selector, ms, expression) {
   const start = Date.now();
   return new Promise((resolve, reject) => {
     const tick = async () => {
       try {
         const found = await wc.executeJavaScript(
-          `!!document.querySelector(${JSON.stringify(selector)})`,
+          expression ? `Boolean(${expression})` : `!!document.querySelector(${JSON.stringify(selector)})`,
           true
         );
         if (found) return resolve(true);

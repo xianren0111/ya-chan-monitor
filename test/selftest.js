@@ -1125,7 +1125,7 @@ test('mobile: loopback-only when no token is configured, and items are escaped',
 test('adapter registry: every requested source is wired', () => {
   assert.deepEqual(
     ADAPTERS.map((a) => a.source).sort(),
-    ['bilibiliDynamic', 'bilibiliLive', 'missevan', 'qq', 'twitter', 'youtube']
+    ['bilibiliDynamic', 'bilibiliLive', 'missevan', 'qq', 'twitch', 'twitter', 'youtube']
   );
   const mv = ADAPTERS.find((a) => a.source === 'missevan');
   assert.equal(mv.label, 'MissEvan 猫耳FM');

@@ -100,6 +100,7 @@
     bilibiliDynamic: { enabled: true, intervalMs: 180000, strategy: 'auto', accounts: [{ key: '1377545740', mid: 1377545740, label: 'やーちゃん · B站动态', talent: 'yahchan', enabled: true }, { key: '688053738', mid: 688053738, label: '卡诺娅Kanoa · B站动态', talent: 'kanoa', enabled: true }] },
     bilibiliLive: { enabled: true, intervalMs: 45000, accounts: [{ key: '25760587', roomId: 25760587, label: 'やーちゃん · 直播 25760587', talent: 'yahchan', enabled: true }, { key: '22529843', roomId: 22529843, label: '卡诺娅Kanoa · 直播 22529843', talent: 'kanoa', enabled: true }], rooms: [{ key: '25760587', roomId: 25760587, label: 'B站直播间 25760587', enabled: true }] },
     youtube: { enabled: true, intervalMs: 120000, channelId: 'UC5k7bnDqybM_etGKfVMXWvQ', handle: '@Ya-chan', notifyUploads: true, accounts: [{ key: 'UC5k7bnDqybM_etGKfVMXWvQ', handle: '@Ya-chan', label: 'やーちゃん (@Ya-chan)', talent: 'yahchan', enabled: true }] },
+    twitch: { enabled: true, intervalMs: 120000, accounts: [] },
     qq: { enabled: true, mode: 'bridge', bridgePort: 8789, bridgeToken: '', botAppId: '', botSecret: '', channelIds: [], accounts: [{ key: 'qq-yahchan', label: 'やーちゃん · QQ 频道', talent: 'yahchan', enabled: true }, { key: 'qq-kanoa', label: '卡诺娅Kanoa · QQ 频道', talent: 'kanoa', enabled: true }] },
   };
 

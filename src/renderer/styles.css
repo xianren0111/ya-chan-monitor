@@ -150,6 +150,7 @@ button,input,select,textarea{font-family:inherit}
 .tag{font:700 10px/1 var(--mono);letter-spacing:.08em;text-transform:uppercase;padding:4px 7px;border-radius:6px;background:#132c39;color:var(--ink2)}
 .tag.x{background:#1b1b1d;color:#fff}.tag.bilibiliDynamic{background:#2a1520;color:var(--bili)}
 .tag.bilibiliLive{background:#152a33;color:var(--yt)}.tag.youtube{background:#2b1414;color:#ff7a7a}.tag.qq{background:#122a3f;color:var(--qq)}.tag.missevan{background:#26102c;color:#e58fd2}
+.tag.twitch{background:#291b3a;color:#c69aff}
 .tag.kind-live_start{background:var(--coral);color:#160004}
 .tag.kind-live_end{background:#3a2a12;color:var(--amber)}
 .tag.kind-live_upcoming{background:#3a2a12;color:var(--amber)}
@@ -282,6 +283,7 @@ html[data-theme="light"] .tag{background:#e6f0f2;color:#33545f}
 html[data-theme="light"] .tag.bilibiliDynamic{background:#fbe9f0;color:#8f1d46}
 html[data-theme="light"] .tag.bilibiliLive{background:#e3f2f8;color:#0a5b7f}
 html[data-theme="light"] .tag.youtube{background:#fdeaea;color:#9a1c16}
+html[data-theme="light"] .tag.twitch{background:#eee5ff;color:#6023a8}
 html[data-theme="light"] .tag.qq{background:#e5effb;color:#0a4c94}
 html[data-theme="light"] .tag.missevan{background:#faebf7;color:#7c2270}
 html[data-theme="light"] .tag.kind-video{background:#efeafd;color:#4b2f8f}

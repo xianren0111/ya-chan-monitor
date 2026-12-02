@@ -17,16 +17,17 @@ const RX = {
   ytChannel: /youtube\.com\/channel\/(UC[\w-]{22})(?![\w-])/i,
   ytUser: /youtube\.com\/user\/([A-Za-z0-9_.-]{2,40})/i,
   ytVid: /youtu(?:\.be\/|be\.com\/watch\?v=)([\w-]{11})/i,
+  twitch: /(?:^|[^\w.-])(?:https?:\/\/)?(?:www\.)?twitch\.tv\/([a-z0-9_]{1,25})(?![a-z0-9_])/i,
   qqChannel: /qun\.qq\.com\/channels?[^\s'"]*?(?:channel|guild)?[=/#](\d{5,20})(?!\d)/i,
   qqBare: /(?:频道|channel|guild)\s*(?:id)?\s*[:：]?\s*(\d{5,20})/i,
 };
 
-const SPECIAL_HOSTS = /live\.bilibili\.com|space\.bilibili\.com|x\.com|twitter\.com|youtu|missevan/i;
+const SPECIAL_HOSTS = /live\.bilibili\.com|space\.bilibili\.com|x\.com|twitter\.com|youtu|missevan|twitch\.tv/i;
 
 /** parse free text -> partial talent record */
 function parseTalentInput(text, opts = {}) {
   const raw = String(text || '');
-const out = { biliUid: null, biliRoom: null, xHandles: [], youtubeHandle: '', youtubeChannelId: '', missEvanId: null, qqChannel: '', name: '', notes: [], numbers: [], unknown: [] };
+const out = { biliUid: null, biliRoom: null, xHandles: [], youtubeHandle: '', youtubeChannelId: '', twitchHandle: '', missEvanId: null, qqChannel: '', name: '', notes: [], numbers: [], unknown: [] };
   const me = raw.match(/missevan\.com\/(\d{4,12})(?:\/|$)/i);
   if (me) out.missEvanId = Number(me[1]);
   const md = raw.match(/missevan\.com\/drama\/(\d{2,12})/i);
@@ -59,6 +60,8 @@ const out = { biliUid: null, biliRoom: null, xHandles: [], youtubeHandle: '', yo
   const yc = raw.match(RX.ytChannel);
   if (yc) out.youtubeChannelId = yc[1];
   if (RX.ytVid.test(raw)) out.notes.push('粘贴的是视频链接，已忽略（需要频道链接或 @handle）');
+  const twitch = raw.match(RX.twitch);
+  if (twitch && !/^(directory|downloads|settings|login|signup|videos|search)$/i.test(twitch[1])) out.twitchHandle = twitch[1].toLowerCase();
 
   const qq = raw.match(RX.qqChannel) || raw.match(RX.qqBare);
   if (qq) out.qqChannel = qq[1];
@@ -109,6 +112,8 @@ function mergeTalent(talents, rec) {
       ? 'x' + rec.xHandles[0]
       : rec.missEvanId
       ? 'm' + rec.missEvanId
+      : rec.twitchHandle
+      ? 'twitch-' + rec.twitchHandle.toLowerCase()
       : 't' + Date.now().toString(36));
   let notesFromDup = null;
   const row = {
@@ -118,6 +123,7 @@ function mergeTalent(talents, rec) {
       rec.uname ||
       (rec.xHandles && rec.xHandles.length ? '@' + rec.xHandles[0] : '') ||
       rec.youtubeHandle ||
+      (rec.twitchHandle ? '@' + rec.twitchHandle : '') ||
       (rec.biliUid ? 'B站 ' + rec.biliUid : rec.biliRoom ? 'B站直播 ' + rec.biliRoom : `监控 ${key}`),
     enabled: true,
     biliUid: rec.biliUid || '',
@@ -126,6 +132,7 @@ function mergeTalent(talents, rec) {
     xHandles: rec.xHandles || [],
     youtubeHandle: rec.youtubeHandle || '',
     youtubeChannelId: rec.youtubeChannelId || '',
+    twitchHandle: rec.twitchHandle || '',
     qqChannel: rec.qqChannel || '',
   };
   const list = talents.slice();
@@ -138,6 +145,7 @@ function mergeTalent(talents, rec) {
         (rec.biliUid && String(t.biliUid) === String(rec.biliUid)) ||
         (rec.biliRoom && String(t.biliRoom) === String(rec.biliRoom)) ||
         (rec.missEvanId && String(t.missEvanId) === String(rec.missEvanId)) ||
+        (rec.twitchHandle && String(t.twitchHandle || '').toLowerCase() === rec.twitchHandle.toLowerCase()) ||
         (rec.xHandles || []).some((h) => (t.xHandles || []).some((x) => x.toLowerCase() === h.toLowerCase()))
     );
     if (i >= 0) notesFromDup = list[i].key;
@@ -149,6 +157,7 @@ function mergeTalent(talents, rec) {
       ...row,
       biliUid: row.biliUid || list[i].biliUid,
       biliRoom: row.biliRoom || list[i].biliRoom,
+      twitchHandle: row.twitchHandle || list[i].twitchHandle,
       xHandles: [...new Set([...(list[i].xHandles || []), ...row.xHandles])],
       name: list[i].name && list[i].name !== key ? list[i].name : row.name,
     };

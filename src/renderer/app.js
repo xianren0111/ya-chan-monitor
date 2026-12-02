@@ -26,6 +26,7 @@ const SOURCE_META = {
   bilibiliDynamic: { label: 'Bilibili 动态', icon: '📝', cls: 'bilibiliDynamic' },
   bilibiliLive: { label: 'Bilibili 直播', icon: '🔴', cls: 'bilibiliLive' },
   youtube: { label: 'YouTube', icon: '▶️', cls: 'youtube' },
+  twitch: { label: 'Twitch', icon: '🟣', cls: 'twitch' },
   qq: { label: 'QQ 消息 / 频道', icon: '🐧', cls: 'qq' },
   missevan: { label: 'MissEvan 猫耳FM', icon: '🎧', cls: 'missevan' },
   test: { label: '测试', icon: '🧪', cls: 'qq' },
@@ -1442,14 +1443,14 @@ function renderLive() {
     c.innerHTML =
       `<div class="live-head"><span class="st">${r.live ? 'LIVE' : '待播'}</span>
         <b class="live-name">${esc(r.label)}</b></div>
-       <div class="live-status">${r.live ? `直播中 · 已播 ${mins} 分钟` : r.lastEnd ? '已结束' : '未开播'}</div>
+       <div class="live-status">${r.live ? `直播中${r.startedAt ? ` · 已播 ${mins} 分钟` : ''}` : r.lastEnd ? '已结束' : '未开播'}</div>
        <h4>${esc(r.title || '（无标题）')}</h4>
        <div class="meta">${esc(r.detail || '')}${r.online ? ' · 人气 ' + fmtNum(r.online) : ''}</div>
       <div class="livetimes">${
         r.live
           ? `<div>开播：${r.startedAt ? fmtCN(r.startedAt, true) : '时间未知'}</div>${r.lastSeenLiveAt ? `<div>最后确认：${fmtCN(r.lastSeenLiveAt, true)}</div>` : ''}`
           : r.lastStart || r.lastEnd
-          ? `<div>上次开播：${r.lastStart ? fmtCN(r.lastStart, true) : '时间未知'}</div><div>上次结束：${r.lastEnd ? fmtCN(r.lastEnd, true) : '时间未知（当时程序未运行）'}</div>`
+          ? `<div>上次开播：${r.lastStart ? fmtCN(r.lastStart, true) : '时间未知'}</div><div>${r.source === 'twitch' ? '发现结束' : '上次结束'}：${r.lastEnd ? fmtCN(r.lastEnd, true) : '时间未知（当时程序未运行）'}</div>`
           : '尚未开播'
       }</div>
        <div style="margin-top:8px"><a href="${esc(r.url)}">进入 ↗</a></div>`;
@@ -1606,13 +1607,14 @@ function refreshTalentRow(row, t) {
     t.biliUid || t.biliRoom ? 'Bilibili' : '',
     (t.xHandles || []).length ? 'X' : '',
     t.youtubeHandle || t.youtubeChannelId ? 'YouTube' : '',
+    t.twitchHandle ? 'Twitch' : '',
     t.qqChannel || (t.qqGroups || []).length ? 'QQ' : '',
     t.missEvanId || t.missEvanRoom ? '猫耳FM' : '',
   ].filter(Boolean).join(' · ') || '尚未配置平台';
   row.classList.toggle('off', t.enabled === false);
   row.dataset.searchText = [
     t.key, t.name, t.biliUid, t.biliRoom, t.missEvanId, t.missEvanRoom,
-    t.youtubeHandle, t.youtubeChannelId, t.qqChannel,
+    t.youtubeHandle, t.youtubeChannelId, t.twitchHandle, t.qqChannel,
     ...(t.xHandles || []), ...(t.qqGroups || []),
   ].filter(Boolean).join(' ').toLowerCase();
 }
@@ -1697,6 +1699,7 @@ function renderTalentsGroup() {
         })()
       ),
       tInput(t, 'youtubeHandle', 'text', '@Ya-chan', 'YouTube handle'),
+      tInput(t, 'twitchHandle', 'text', 'yaaaaaachan', 'Twitch 用户名'),
       tInput(t, 'qqChannel', 'text', '频道 id（可选）', 'QQ 频道 id'),
       (() => {
         const i = input('textarea', (t.qqGroups || []).join('\n'));
@@ -1778,7 +1781,7 @@ function renderTalentsGroup() {
   tools.append(search, count);
   body.unshift(tools);
   /* ---- paste-to-add ---- */
-  const box = input('textarea', '', { placeholder: '粘贴任意链接：\nhttps://space.bilibili.com/688053738/dynamic\nhttps://live.bilibili.com/22529843\nhttps://x.com/some_vtuber\nhttps://www.youtube.com/@SomeChannel\n或者只写数字 UID / 房间号（会自动判断是空间还是直播间）' });
+  const box = input('textarea', '', { placeholder: '粘贴任意链接：\nhttps://space.bilibili.com/688053738/dynamic\nhttps://live.bilibili.com/22529843\nhttps://x.com/some_vtuber\nhttps://www.youtube.com/@SomeChannel\nhttps://www.twitch.tv/yaaaaaachan\n或者只写数字 UID / 房间号（会自动判断是空间还是直播间）' });
   box.style.minHeight = '74px';
   const out = el('div', 'hint');
   const btn = el('button', 'btn primary', '识别并添加');
@@ -1802,7 +1805,7 @@ function renderTalentsGroup() {
     box.value = '';
     out.innerHTML =
       `<span style="color:var(--glass)">✔ ${res.updated ? '已更新' : '已添加'} ${esc(res.row.name)}</span> ` +
-      `<span class="s">${esc([res.row.biliUid ? 'UID ' + res.row.biliUid : '', res.row.biliRoom ? '房间 ' + res.row.biliRoom : '', res.row.xHandles.length ? 'X ' + res.row.xHandles.join(',') : '', res.row.youtubeHandle].filter(Boolean).join(' · '))}</span>` +
+      `<span class="s">${esc([res.row.biliUid ? 'UID ' + res.row.biliUid : '', res.row.biliRoom ? '房间 ' + res.row.biliRoom : '', res.row.xHandles.length ? 'X ' + res.row.xHandles.join(',') : '', res.row.youtubeHandle, res.row.twitchHandle ? 'Twitch ' + res.row.twitchHandle : ''].filter(Boolean).join(' · '))}</span>` +
       (res.notes && res.notes.length ? `<br>${res.notes.map(esc).join('<br>')}` : '');
     renderSettings();
     renderSources();
@@ -2113,6 +2116,10 @@ function renderSettings() {
   const yOn = sw('启用 YouTube 监视', y.enabled);
   yOn.i.onchange = () => saveSource('youtube', { enabled: yOn.i.checked });
 
+  const twitch = s.twitch;
+  const twitchOn = sw('启用 Twitch 直播监视', twitch.enabled);
+  twitchOn.i.onchange = () => saveSource('twitch', { enabled: twitchOn.i.checked });
+
   /* ---- qq ---- */
   const q = s.qq;
   const qOn = sw('启用 QQ 频道', q.enabled);
@@ -2293,6 +2300,20 @@ function renderSettings() {
         })(),
         '帖子只有「3 天前」这种相对时间：某页出现早于此天数的帖子就停止翻页'
       ),
+    ]),
+    acc('Twitch 直播', false, [
+      twitchOn.row,
+      field('轮询间隔（秒）', (() => {
+        const i = input('number', Math.round(twitch.intervalMs / 1000), { min: 30 });
+        i.onchange = () => saveSource('twitch', { intervalMs: Math.max(30000, Number(i.value) * 1000) });
+        return i;
+      })()),
+      el('div', 'hint', '在监控名单填写 Twitch 用户名。仅桌面内置浏览器可用；网页结构变化或访问受阻时显示错误，不会误判为下播。隐藏窗口静音并尽量阻止播放。'),
+      (() => {
+        const b = el('button', 'btn', '打开内置浏览器登录 Twitch');
+        b.onclick = async () => { await api.loginBrowser('twitch'); await refreshAll(true); };
+        return b;
+      })(),
     ]),
     acc('⑧ QQ 消息 / 频道接入', false, [
       qOn.row,
