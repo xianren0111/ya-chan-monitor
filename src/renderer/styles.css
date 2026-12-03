@@ -196,6 +196,10 @@ mark{background:#4a3a10;color:var(--amber);padding:0 2px;border-radius:3px}
 .tbl td.s{font:600 11.5px var(--mono)}
 .tbl .sub{margin-top:5px;padding-left:8px;border-left:2px solid var(--line);font-size:11.8px;color:var(--ink2);display:flex;gap:6px;align-items:baseline}
 .tbl .sub .dot{width:6px;height:6px}
+#view-diag{container-type:inline-size}
+#diagTable td{overflow-wrap:anywhere}
+#diagTable .sub{display:block}
+#diagTable .sub .dot{display:inline-block}
 .log{background:#08131a;border:1px solid var(--line);border-radius:8px;padding:10px;max-height:300px;overflow:auto;
   font:11.5px/1.65 var(--mono);color:var(--ink2);white-space:pre-wrap;margin:0}
 
@@ -245,6 +249,13 @@ mark{background:#4a3a10;color:var(--amber);padding:0 2px;border-radius:3px}
   .side > .sources,.side > .side-foot{display:none}
   .viewnav{flex-wrap:nowrap;overflow-x:auto;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch}
   .viewnav .navchip{flex:none;white-space:nowrap}
+}
+@container (max-width:720px){
+  #diagTable, #diagTable tbody, #diagTable tr, #diagTable td{display:block;width:100%}
+  #diagTable tr:first-child{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  #diagTable tr:not(:first-child){border-bottom:1px solid var(--line);padding:8px 0}
+  #diagTable td{border:0;padding:3px 0}
+  #diagTable td[data-label]::before{content:attr(data-label) "：";color:var(--ink3);font-family:var(--jp)}
 }
 
 /* ---- history (backfill) controls ---- */
@@ -507,7 +518,7 @@ html[data-theme="light"] {
 .feed .item {
   display: grid;
   grid-template-columns: 56px minmax(0, 1fr);
-  grid-template-areas: "rail head" "rail title" "rail body" "rail foot";
+  grid-template-areas: "rail head" "rail title" "rail body" "rail times" "rail foot";
   column-gap: var(--sp-3);
   row-gap: 2px;
   padding: 10px var(--sp-3) 9px;
@@ -530,6 +541,7 @@ html[data-theme="light"] {
 .feed .item > .ihead { grid-area: head; margin-bottom: 2px; gap: var(--sp-2) }
 .feed .item > .ititle { grid-area: title }
 .feed .item > .itext { grid-area: body; max-height: 4.6em; overflow: hidden }
+.feed .item > .livetimes { grid-area: times }
 .feed .item.open > .itext { max-height: none }
 .feed .item > .ifoot { grid-area: foot; gap: var(--sp-2); margin-top: var(--sp-1) }
 .feed .irail {
@@ -564,7 +576,7 @@ html[data-theme="light"] {
 .feed--grid .histbar, .feed--grid .empty { grid-column: 1 / -1 }
 .feed--grid .item {
   grid-template-columns: minmax(0, 1fr);
-  grid-template-areas: "head" "title" "body" "rail" "thumbs" "foot";
+  grid-template-areas: "head" "title" "body" "times" "rail" "thumbs" "foot";
 }
 .feed--grid .ithumbs { grid-area: thumbs }
 .feed--grid .irail { width: 100%; height: 168px; margin-top: var(--sp-2) }

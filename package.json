@@ -1,7 +1,7 @@
 {
   "name": "yachan-watch",
   "productName": "やーちゃん Watch",
-  "version": "1.6.10",
+  "version": "1.6.11",
   "description": "Desktop monitor for やーちゃん's X / Bilibili / YouTube / QQ Channel posts and live streams",
   "main": "src/main/main.js",
   "author": "Wang Jian",

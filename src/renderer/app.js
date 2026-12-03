@@ -1478,11 +1478,11 @@ function renderDiag() {
                 .join('')
             : '';
         return `<tr>
-        <td>${m.icon} <b>${esc(m.label)}</b><br><span class="s">${esc(s.source)}</span></td>
-        <td><span class="dot ${dotClass(s)}" style="display:inline-block"></span> ${s.ok === null ? '未运行' : s.ok ? '正常' : s.partial ? '部分异常' : '异常'}${s.live ? ' <span class="pill">LIVE</span>' : ''}</td>
-        <td>${s.running ? '<span class="pill">检查中…</span> ' : ''}${esc(String(s.detail || '').slice(0, 160))}${subs}${s.hint ? `<br><span class="hint">${esc(s.hint)}</span>` : ''}</td>
-        <td class="s">${s.ts ? fmtCN(s.ts, true) : '—'}</td>
-        <td class="s">${s.next ? Math.max(0, Math.round((s.next - Date.now()) / 1000)) + 's' : '—'}</td>
+        <td data-label="来源">${m.icon} <b>${esc(m.label)}</b><br><span class="s">${esc(s.source)}</span></td>
+        <td data-label="状态"><span class="dot ${dotClass(s)}" style="display:inline-block"></span> ${s.ok === null ? '未运行' : s.ok ? '正常' : s.partial ? '部分异常' : '异常'}${s.live ? ' <span class="pill">LIVE</span>' : ''}</td>
+        <td data-label="策略 / 说明">${s.running ? '<span class="pill">检查中…</span> ' : ''}${esc(String(s.detail || '').slice(0, 160))}${subs}${s.hint ? `<br><span class="hint">${esc(s.hint)}</span>` : ''}</td>
+        <td class="s" data-label="上次">${s.ts ? fmtCN(s.ts, true) : '—'}</td>
+        <td class="s" data-label="下次">${s.next ? Math.max(0, Math.round((s.next - Date.now()) / 1000)) + 's' : '—'}</td>
         <td><button class="btn tiny" data-check="${esc(s.source)}">检查</button>${
           historyOf(s.source).supported ? ` <button class="btn tiny" data-older="${esc(s.source)}">${store.loading[s.source] ? '回溯中…' : '更早'}</button>` : ''
         } <button class="btn tiny" data-resync="${esc(s.source)}">同步</button></td></tr>`;

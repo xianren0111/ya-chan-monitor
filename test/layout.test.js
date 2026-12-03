@@ -125,6 +125,30 @@ test('live board separates identity, state and timestamps without hiding long te
   assert.deepEqual(links, ['https://live.bilibili.com/22529843']);
 });
 
+test('diagnostics rows provide labels and wrap within a stacked narrow-screen layout', () => {
+  const table = { innerHTML: '', querySelectorAll: () => [] };
+  const log = { textContent: '', scrollTop: 0, scrollHeight: 0 };
+  const context = {
+    $: (id) => id === 'diagTable' ? table : log,
+    store: { statuses: [{ source: 'twitter' }], loading: {}, resync: {} },
+    platformFor: (source) => source,
+    statusOf: () => ({ source: 'twitter', ok: false, detail: 'x'.repeat(160), accounts: [
+      { label: 'one', detail: 'x'.repeat(90), hint: 'y'.repeat(60) },
+      { label: 'two', detail: 'z'.repeat(90) },
+    ] }),
+    SOURCE_META: {}, esc: String, dotClass: () => 'err',
+    historyOf: () => ({ supported: false }), api: { logTail: async () => [] },
+  };
+  vm.runInNewContext(appjs.slice(appjs.indexOf('function renderDiag()'), appjs.indexOf('function renderBar()')) + '\nrenderDiag();', context);
+  for (const label of ['来源', '状态', '策略 / 说明', '上次', '下次']) {
+    assert.ok(table.innerHTML.includes(`data-label="${label}"`));
+  }
+  assert.match(css, /#diagTable td\s*\{\s*overflow-wrap:\s*anywhere/);
+  assert.match(css, /#diagTable \.sub\s*\{\s*display:\s*block/);
+  assert.match(css, /#view-diag\s*\{\s*container-type:\s*inline-size/);
+  assert.match(css, /@container\s*\(max-width:\s*720px\)\s*\{\s*#diagTable, #diagTable tbody, #diagTable tr, #diagTable td\s*\{\s*display:\s*block;\s*width:\s*100%/);
+});
+
 test('Bilibili dynamic and live strategy controls persist browser-only mode independently', async () => {
   const changes = [];
   for (const [variable, source, initial] of [
@@ -557,6 +581,9 @@ test('M3 tokens and the two layout modes exist in CSS', () => {
   }
   assert.ok(css.includes('.feed--grid'), 'grid mode class defined');
   assert.ok(css.includes('.feed .irail'), 'leading media rail defined');
+  assert.ok(css.includes('.feed .item > .livetimes { grid-area: times }'), 'live timing text must use its own full-width feed row');
+  assert.ok(css.includes('"rail times" "rail foot"'), 'list mode must keep live timing beside the content, not in the media rail');
+  assert.ok(css.includes('"times" "rail" "thumbs" "foot"'), 'grid mode must give live timing its own row');
   assert.ok(css.includes('.feed--grid .daydiv'), 'day dividers must span the grid, or columns appear to swap');
   assert.ok(css.includes('.feed--compact .item'), 'compact density has explicit metrics');
 });
