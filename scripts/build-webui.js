@@ -31,10 +31,11 @@ function main() {
 
   for (const f of ['app.js', 'timefmt.js', 'styles.css']) fs.copyFileSync(path.join(SRC, f), path.join(OUT, f));
   fs.copyFileSync(engine, path.join(OUT, 'engine.js'));
+  fs.copyFileSync(path.join(ROOT, 'src', 'web', 'nativeEngineBridge.js'), path.join(OUT, 'nativeEngineBridge.js'));
 
   let html = fs.readFileSync(path.join(SRC, 'index.html'), 'utf8');
   html = html
-    .replace(/<script src="\.\.\/web\/out\/engine\.js"><\/script>/, '<script src="engine.js"></script>')
+    .replace(/<script src="\.\.\/web\/out\/engine\.js"><\/script>/, '<script src="engine.js"></script>\n<script src="nativeEngineBridge.js"></script>')
     .replace(/<script src="demo\.js"><\/script>/, '') // mock data host is desktop-preview only
     .replace(/<title>[^<]*<\/title>/, '<title>やーちゃん Watch</title>');
 

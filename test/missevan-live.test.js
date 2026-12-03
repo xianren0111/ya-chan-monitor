@@ -93,6 +93,21 @@ test('a room id alone (no person id) is a valid account', async () => {
   assert.ok(res.items.some((i) => i.kind === 'live_start'));
 });
 
+test('a disabled live monitor neither probes nor rediscovers the room', async () => {
+  const { ctx, seen } = ctxOf({ live: () => roomJson() }, { key: '37680929', missEvanId: 37680929, live: false });
+  ctx.state.discoveredRoom = ROOM;
+  await ms.check(ctx);
+  assert.ok(seen.length > 0, 'profile feeds still run');
+  assert.ok(!seen.some((url) => url.includes('/api/v2/live/') || url.includes('/api/v2/chatroom/open/list')));
+});
+
+test('a room-only monitor does not request profile feeds', async () => {
+  const { ctx, seen } = ctxOf({ live: () => roomJson() }, { key: `room-${ROOM}`, roomId: ROOM });
+  await ms.check(ctx);
+  assert.ok(seen.some((url) => url.includes('/api/v2/live/')));
+  assert.ok(!seen.some((url) => !url.includes('/api/v2/live/')));
+});
+
 test('discovery learns the room id from the live list when none is configured', async () => {
   const { ctx } = ctxOf(
     {

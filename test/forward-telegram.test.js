@@ -152,6 +152,42 @@ test('Telegram forwarding generates cards for live alerts without requiring a co
   assert.equal(f.stats.sent, 1);
 });
 
+test('Telegram forwarding preserves post time and its approximation flag for the card', async () => {
+  const { cardFields } = require('../src/core/telegramCard');
+  const { fmtCN } = require('../src/core/timefmt');
+  const ts = Date.now() - 86400000;
+  let card;
+  const f = new Forwarder({
+    getSettings: () => ({ forward: { enabled: true, ...fwd() } }),
+    renderCard: async (fields) => { card = cardFields(fields); return { buffer: Uint8Array.from([137, 80]), type: 'image/png' }; },
+    http: async () => ({ ok: true, status: 200, json: { ok: true } }),
+    log: () => {},
+  });
+  const result = await f.send({ ...msg(), kind: 'post', source: 'youtube', images: [], ts,
+    extra: { tsApprox: true }, urgent: true });
+  assert.equal(result.ok, true);
+  assert.equal(card.footer[0], `发布时间：≈${fmtCN(ts)}`);
+  assert.equal(card.source, 'YouTube');
+});
+
+test('Telegram forwarding includes Bilibili emoji images in the rendered card', async () => {
+  const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47]);
+  let input;
+  const f = new Forwarder({
+    getSettings: () => ({ forward: { enabled: true, ...fwd() } }),
+    renderCard: async (fields) => { input = fields; return { buffer: png, type: 'image/png' }; },
+    http: async (url) => url.includes('/emote/')
+      ? { ok: true, status: 200, body: png, headers: { 'content-type': 'image/png' } }
+      : { ok: true, status: 200, json: { ok: true } },
+    log: () => {},
+  });
+  const result = await f.send({ ...msg(), images: [], source: 'bilibiliDynamic', kind: 'post', urgent: true,
+    text: 'Hello [smile]', extra: { emojis: [{ text: '[smile]', url: 'https://i0.hdslb.com/bfs/emote/smile.png' }] } });
+  assert.equal(result.ok, true);
+  assert.equal(input.emojiData[0].text, '[smile]');
+  assert.equal(input.emojiData[0].dataUrl, 'data:image/png;base64,iVBORw==');
+});
+
 test('Telegram forwarding sends only a link message when selected, even without a renderer', async () => {
   const calls = [];
   const f = new Forwarder({

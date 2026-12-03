@@ -108,6 +108,8 @@ class Manager {
     this.cleanupTimer = null;
     this.running = new Set();
     this.active = new Map();
+    this.syncSuspended = false;
+    this.syncGeneration = 0;
     this.resyncing = new Set(); // sources currently being force-synced
     this.resyncJobs = new Set();
     this.bilibiliPool = { active: 0, dynamic: 0, queue: [] };
@@ -136,11 +138,110 @@ class Manager {
   /* ------------------------------ settings ------------------------------ */
   saveSettings(patch) {
     const { applyEdits } = require('./config');
-    this.settings = applyEdits(this.settings, patch);
+    return this.commitSettings(applyEdits(this.settings, patch));
+  }
+
+  replaceSettings(settings) {
+    return this.commitSettings(normalize(settings));
+  }
+
+  removeTalent(key) {
+    if (!this.settings.talents.some((person) => person.key === key)) {
+      throw new Error('未找到该监控人员');
+    }
+    const settings = structuredClone(this.settings);
+    settings.talents = settings.talents.filter((person) => person.key !== key);
+    settings.talentsComplete = true;
+    const derived = require('./talent').deriveAccounts(settings.talents);
+    for (const source of ['twitter', 'bilibiliDynamic', 'bilibiliLive', 'youtube', 'twitch', 'qq', 'missevan']) {
+      const retainedKeys = new Set(derived[source].map((account) => String(account.key)));
+      settings[source].accounts = settings[source].accounts.filter(
+        (account) => account.talent !== key || retainedKeys.has(String(account.key))
+      );
+    }
+    settings.bilibiliLive.rooms = settings.bilibiliLive.accounts;
+    return this.replaceSettings(settings);
+  }
+
+  commitSettings(settings) {
+    const sync = this.settings.localSync;
+    if (sync && sync.enabled) {
+      settings.localSync = { ...sync };
+      if (sync.paired) {
+        const { recordChanges } = require('./syncRecords');
+        const { settingsValues } = require('./syncSettings');
+        settings.localSync.records = recordChanges(sync.records, settingsValues(settings), sync.deviceId);
+      }
+      return this.commitSyncedSettings(settings);
+    }
+    this.settings = settings;
     this.store.saveSettings(this.settings);
     this.log('Settings saved');
     this.reschedule();
     return this.settings;
+  }
+
+  commitSyncedSettings(settings, reschedule = true) {
+    if (typeof this.store.replaceSettings !== 'function') throw new Error('Persistent local sync storage is unavailable');
+    this.store.replaceSettings(settings);
+    this.settings = settings;
+    this.log('Settings saved');
+    if (reschedule) this.reschedule();
+    return this.settings;
+  }
+
+  configureLocalSync(role, code, deviceId) {
+    if (!['desktop', 'phone'].includes(role) || !/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(code || '') ||
+        !/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(deviceId || '')) throw new Error('Invalid local sync configuration');
+    if (this.settings.localSync && this.settings.localSync.enabled) throw new Error('Local sync is already configured');
+    const next = structuredClone(this.settings);
+    const paired = role === 'desktop';
+    const { recordChanges } = require('./syncRecords');
+    const { settingsValues } = require('./syncSettings');
+    next.localSync = {
+      enabled: true, role, code, deviceId, paired,
+      records: paired ? recordChanges([], settingsValues(next), deviceId) : [],
+    };
+    return this.commitSyncedSettings(next);
+  }
+
+  applyLocalSyncRecords(incoming) {
+    const sync = this.settings.localSync;
+    if (!sync || !sync.enabled) throw new Error('Local sync is not configured');
+    const { mergeRecords, recordChanges } = require('./syncRecords');
+    const { applySettingsRecords, settingsValues } = require('./syncSettings');
+    const merged = mergeRecords(sync.paired ? sync.records : [], incoming);
+    const next = applySettingsRecords(this.settings, merged);
+    next.localSync = { ...sync, paired: true, records: recordChanges(merged, settingsValues(next), sync.deviceId) };
+    if (sync.paired && JSON.stringify(next.localSync.records) === JSON.stringify(sync.records)) return this.settings;
+    const changed = JSON.stringify(settingsValues(next)) !== JSON.stringify(settingsValues(this.settings));
+    return this.commitSyncedSettings(next, changed);
+  }
+
+  disableLocalSync() {
+    const next = structuredClone(this.settings);
+    delete next.localSync;
+    return this.commitSyncedSettings(next, false);
+  }
+
+  claimLocalSyncRequest(id, expires, now = Date.now()) {
+    if (!/^[A-Za-z0-9_-]{22}$/.test(id || '') || !Number.isSafeInteger(expires) ||
+        !Number.isSafeInteger(now) || expires <= now) throw new Error('Invalid sync request claim');
+    const previous = this.state.localSyncRequests;
+    if (previous !== undefined && (!previous || typeof previous !== 'object' || Array.isArray(previous))) {
+      throw new Error('Invalid sync replay state');
+    }
+    const requests = {};
+    for (const [key, until] of Object.entries(previous || {})) {
+      if (!/^[A-Za-z0-9_-]{22}$/.test(key) || !Number.isSafeInteger(until)) throw new Error('Invalid sync replay state');
+      if (until > now) requests[key] = until;
+    }
+    if (Object.prototype.hasOwnProperty.call(requests, id)) throw new Error('Replayed sync request');
+    if (Object.keys(requests).length >= 10000) throw new Error('Sync request limit reached');
+    requests[id] = expires;
+    if (typeof this.store.replaceState !== 'function') throw new Error('Persistent local sync storage is unavailable');
+    this.store.replaceState({ ...this.state, localSyncRequests: requests });
+    this.state.localSyncRequests = requests;
   }
 
   /* ------------------------------ lifecycle ----------------------------- */
@@ -215,6 +316,8 @@ class Manager {
       title: it.title || '',
       image: (it.images || [])[0] || '',
       avatar: this.alertAvatar(it),
+      ts: it.ts,
+      extra: { emojis: (it.extra || {}).emojis, timeUnknown: (it.extra || {}).timeUnknown, tsApprox: (it.extra || {}).tsApprox },
       startTs: (it.extra || {}).startTs || 0,
       scheduledStartTs: (it.extra || {}).scheduledStartTs || 0,
       endTs: (it.extra || {}).endTs || 0,
@@ -278,7 +381,7 @@ class Manager {
     return { fixed };
   }
 
-  start() {
+  start(options = {}) {
     this.log(`Monitoring started. Sources: ${this.enabledSources().join(', ') || '(all disabled)'}`);
     this.runDailyCleanup();
     if (this.cleanupTimer) clearInterval(this.cleanupTimer);
@@ -288,7 +391,7 @@ class Manager {
     this.dedupeCrossChannel();
     this.warnSharedChannels();
     this.reschedule();
-    for (const s of this.enabledSources()) this.check(s, { initial: true });
+    for (const s of this.enabledSources()) this.check(s, { initial: options.initial !== false });
   }
 
   stop() {
@@ -297,6 +400,35 @@ class Manager {
     for (const t of this.timers.values()) clearInterval(t);
     this.timers.clear();
     this.store.flushNow();
+  }
+
+  setSyncSuspended(suspended) {
+    suspended = !!suspended;
+    if (suspended === this.syncSuspended) return;
+    this.syncSuspended = suspended;
+    const generation = ++this.syncGeneration;
+    if (suspended) {
+      for (const key of Object.keys(this.state)) {
+        if (ADAPTERS.some((adapter) => key.startsWith(`${adapter.source}:`))) {
+          this.state[key] = structuredClone(this.state[key]);
+        }
+      }
+      this.stop();
+    } else {
+      const pending = new Map(this.active);
+      this.start({ initial: false });
+      for (const [source, task] of pending) {
+        Promise.resolve(task).finally(() => {
+          if (!this.syncSuspended && this.syncGeneration === generation && this.cfgFor(source).enabled) {
+            return this.check(source).catch((error) => this.log(`Failover check failed: ${error.message}`, 'error'));
+          }
+        }).catch((error) => this.log(`Previous check failed during failover: ${error.message}`, 'error'));
+      }
+    }
+  }
+
+  syncCheckCurrent(generation) {
+    return !this.syncSuspended && this.syncGeneration === generation;
   }
 
   cfgFor(source) {
@@ -422,7 +554,8 @@ class Manager {
       const old = this.timers.get(a.source);
       if (old) clearInterval(old);
       this.timers.delete(a.source);
-      if (!cfg.enabled || !cfg.intervalMs) continue;
+      if (this.syncSuspended) continue;
+      if (!cfg.enabled || !cfg.intervalMs || (!a.pushOnly && !(cfg.accounts || []).length)) continue;
       const jitter = Math.min(8000, Math.round(cfg.intervalMs * 0.1));
       const t = setInterval(
         () => this.check(a.source, { backoffAware: true }),
@@ -441,12 +574,16 @@ class Manager {
 
   /* ------------------------------- checking ----------------------------- */
   async check(source, opts = {}) {
+    if (this.syncSuspended) return { skipped: 'desktop monitoring', items: [] };
     if (source === 'bilibili') {
       const results = await Promise.all(this.bilibiliSources().map((member) => this.check(member, opts)));
       return { source, items: results.flatMap((result) => result.items || []), results };
     }
     const a = this.adapter(source);
     if (!a) return { error: 'unknown source' };
+    if (!a.pushOnly && !(this.cfgFor(source).accounts || []).length) {
+      return { skipped: 'no accounts', items: [], status: this.statuses[source] };
+    }
     // during a forced sync the cursors are intentionally empty: a regular poll
     // landing here would double-fetch and re-seed them halfway through the sweep
     if ((this.resyncing.has(source) || this.resyncJobs.has(source)) && !(a.kind === 'live')) {
@@ -467,6 +604,7 @@ class Manager {
   }
 
   async _check(source, a, opts = {}) {
+    const generation = this.syncGeneration;
     const run = this.running;
     run.add(source);
     const cfg = this.cfgFor(source);
@@ -501,6 +639,7 @@ class Manager {
           days: this.settings.general.backfillDays || 7, // 抓取深度跟着窗口走
           http: this.http,
           state: this.stateFor(source, account.key || 'default'),
+          syncGeneration: generation,
           browser: this.browser,
           bilibiliCookies: [this.settings.browser.bilibiliCookies, this.runtime.bilibiliCookies].filter(Boolean).join('; '),
           bilibiliHasAuth: this.bilibiliAuth().hasSessdata,          xHasAuth: this.xAuth().hasCookies,
@@ -511,7 +650,8 @@ class Manager {
         };
         const entry = { key: account.key, label: account.label || account.key, talent: account.talent || null };
         try {
-          let res = await this.runPlatformTask(source, () => a.check(ctx));
+          let res = await this.runPlatformTask(source, () => this.syncCheckCurrent(generation) ? a.check(ctx) : null);
+          if (!this.syncCheckCurrent(generation)) return;
           if (source === 'bilibiliLive' || source === 'twitch') res = this.withPendingLiveStart(res, source);
           if (account.talent) for (const it of res.items || []) it.talent = it.talent || account.talent;
         // 窗口过滤：常规轮询只收录最近 backfillDays 天内的内容；更早的只有用户
@@ -612,6 +752,7 @@ class Manager {
       }
     }
 
+    if (!this.syncCheckCurrent(generation)) return { skipped: 'desktop monitoring', items: [], status: st };
     const fresh = source === 'bilibiliDynamic' ? collected : this.accept(collected, source, !!opts.initial);
     if (source !== 'bilibiliDynamic') this.publish(fresh);
     this.store.touch('items', this.savedItems());
@@ -730,6 +871,7 @@ class Manager {
 
   /** push ingestion (QQ bridge / external tools); routes to the right talent */
   ingest(payload, meta = {}) {
+    if (this.syncSuspended) return { accept: false, reason: 'desktop monitoring' };
     if (this.isSelfEcho(payload && (payload.text || payload.title || payload.content))) {
       this.log('[qq] Ignored this app\'s own notification text to prevent a toast capture loop');
       return { accept: false, reason: 'self-echo' };
@@ -750,6 +892,7 @@ class Manager {
 
   /** emit new items to the UI + desktop notifier, and mirror them to the phone */
   publish(fresh) {
+    if (this.syncSuspended) return;
     if (!fresh || !fresh.length) return;
     if (this.noNotify) {
       // still show them in the timeline, just silently
@@ -823,6 +966,8 @@ class Manager {
    * 结果静默写入信息流（不弹通知），因为这是用户主动要的历史。
    */
   async loadOlder(source, accountKey) {
+    if (this.syncSuspended) return { ok: false, error: 'Desktop is monitoring; history fetching is paused on this device.' };
+    const generation = this.syncGeneration;
     if (source === 'bilibili') {
       const members = this.bilibiliSources().filter((member) => this.adapter(member).loadOlder);
       if (!members.length) {
@@ -867,7 +1012,8 @@ class Manager {
           clip: this.external.clip,
           log: (m) => this.log(`[${source}] ${m}`),
         };
-        const res = await this.runPlatformTask(source, () => a.loadOlder(ctx));
+        const res = await this.runPlatformTask(source, () => this.syncCheckCurrent(generation) ? a.loadOlder(ctx) : null);
+        if (!this.syncCheckCurrent(generation)) return { ok: false, error: 'Desktop took over monitoring.' };
         if (res.unsupported) {
           results.push({ account: account.label || account.key, ok: false, unsupported: true, error: res.unsupported });
           st.history[account.key] = { loading: false, error: res.unsupported, supported: false };
@@ -949,8 +1095,10 @@ class Manager {
     const coveredNow = () =>
       windowStatus(this.itemsFor(source, ctx.account.key), days, Date.now(), { fetchedFrontier: ctx.state.windowFrontierTs }).covered;
     while (guard++ < 3 && !coveredNow()) {
+      if (!this.syncCheckCurrent(ctx.syncGeneration)) return { pages, note: 'Desktop took over monitoring.' };
       try {
-        const res = await this.runPlatformTask(source, () => a.loadOlder({ ...ctx, win: { from: floor, to: Date.now(), days } }));
+        const res = await this.runPlatformTask(source, () => this.syncCheckCurrent(ctx.syncGeneration) ? a.loadOlder({ ...ctx, win: { from: floor, to: Date.now(), days } }) : null);
+        if (!this.syncCheckCurrent(ctx.syncGeneration)) return { pages, note: 'Desktop took over monitoring.' };
         if (res && res.unsupported) { note = res.unsupported; break; }
         const walked = oldestTs(res.items || []);
         if (walked && (!ctx.state.windowFrontierTs || walked < ctx.state.windowFrontierTs)) ctx.state.windowFrontierTs = walked;
@@ -1061,6 +1209,8 @@ class Manager {
    * 用途：怀疑本地资料丢失/损坏后的重建，或长时间没运行后的补齐。
    */
   async resync(source, opts = {}) {
+    if (this.syncSuspended) return { ok: false, error: 'Desktop is monitoring; forced sync is paused on this device.' };
+    opts = { ...opts, syncGeneration: this.syncGeneration };
     const days = Math.max(1, Math.min(365, Math.round(Number(opts.days) || this.settings.general.backfillDays || 7)));
     const list = source === 'all' ? this.enabledSources() : source === 'bilibili' ? this.bilibiliSources() : [source];
     if (list.some((member) => this.resyncJobs.has(member))) return { ok: false, pending: true };
@@ -1101,6 +1251,7 @@ class Manager {
     // join any poll already running for this source, so state is never mutated twice
     const busy = this.active.get(src);
     if (busy) await Promise.resolve(busy).catch(() => {});
+    if (!this.syncCheckCurrent(opts.syncGeneration)) return { ...base, note: 'Desktop took over monitoring.' };
     if (opts.notify) base.note = '提醒开启';
     this.resyncing.add(src);
     const st0 = this.statuses[src];
@@ -1112,7 +1263,7 @@ class Manager {
       const cfg = this.cfgFor(src);
       const all = cfg.accounts && cfg.accounts.length ? cfg.accounts : [{ key: src, label: a.label, enabled: true }];
       const accounts = a.pushOnly ? [all[0]] : all.filter((x) => x.enabled !== false);
-      const per = await Promise.all(accounts.map((acc) => this._resyncAccount(src, a, acc, cfg, days, base, t0)));
+      const per = await Promise.all(accounts.map((acc) => this._resyncAccount(src, a, acc, cfg, days, base, t0, opts.syncGeneration)));
       for (const r of per) {
         base.accounts.push(r);
         base.fetched += r.fetched;
@@ -1135,7 +1286,7 @@ class Manager {
     return base;
   }
 
-  async _resyncAccount(src, a, account, cfg, days, shell, t0) {
+  async _resyncAccount(src, a, account, cfg, days, shell, t0, generation) {
     const state = this.resetCursors(this.stateFor(src, account.key || 'default'));
     const r = { account: account.label || account.key, ok: false, fetched: 0, added: 0, refreshed: 0, outside: 0, pages: 0, errors: [], note: '', oldest: 0, newestSeen: 0 };
     const now = Date.now();
@@ -1183,7 +1334,8 @@ class Manager {
     };
     try {
       // pass 1: newest page. Cursors are empty, so this yields a full page (not a delta)
-      let first = await this.runPlatformTask(src, () => a.check(ctx));
+      let first = await this.runPlatformTask(src, () => this.syncCheckCurrent(generation) ? a.check(ctx) : null);
+      if (!this.syncCheckCurrent(generation)) return { ...r, note: 'Desktop took over monitoring.' };
       if (src === 'bilibiliLive' || src === 'twitch') first = this.withPendingLiveStart(first, src);
       take(this._window(first.items || [], days));
       if ((src === 'bilibiliLive' || src === 'twitch') && first.liveStartItem) {
@@ -1214,9 +1366,11 @@ class Manager {
     let covered = !!r.oldest && r.oldest <= floor;
     let reachedEnd = false;
     while (!covered && guard++ < RESYNC_MAX_PAGES && a.loadOlder) {
+      if (!this.syncCheckCurrent(generation)) return { ...r, note: 'Desktop took over monitoring.' };
       let res2;
       try {
-        res2 = await this.runPlatformTask(src, () => a.loadOlder({ ...ctx, win: { from: floor, to: anchor, days } }));
+        res2 = await this.runPlatformTask(src, () => this.syncCheckCurrent(generation) ? a.loadOlder({ ...ctx, win: { from: floor, to: anchor, days } }) : null);
+        if (!this.syncCheckCurrent(generation)) return { ...r, note: 'Desktop took over monitoring.' };
       } catch (e) {
         r.errors.push(e.message);
         r.note = `翻页失败：${e.message}`.slice(0, 140);
@@ -1341,6 +1495,45 @@ class Manager {
     return 'added';
   }
 
+  mergeSyncedHistory(incoming) {
+    if (!Array.isArray(incoming) || incoming.length > 5000) throw new Error('Invalid sync history');
+    const ids = new Set(this.items.map((item) => item.id));
+    const additions = [];
+    for (const raw of incoming) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
+          typeof raw.id !== 'string' || !raw.id || typeof raw.source !== 'string' || !raw.source ||
+          (!raw.nativeId && !raw.url) || !Number.isFinite(raw.ts) || raw.ts <= 0) {
+        throw new Error('Invalid sync history item');
+      }
+      if (ids.has(raw.id)) continue;
+      const item = makeItem(structuredClone(raw));
+      item.read = true;
+      delete item.star;
+      ids.add(item.id);
+      additions.push(item);
+    }
+    if (!additions.length) return { added: 0 };
+    const items = this.items.concat(additions).sort((a, b) => (Number(b.ts) || 0) - (Number(a.ts) || 0));
+    const state = structuredClone(this.state);
+    state.seen = state.seen || {};
+    for (const item of additions) state.seen[item.id] = Date.now();
+    this.store.replaceItems(items);
+    try {
+      this.store.replaceState(state);
+    } catch (error) {
+      try {
+        this.store.replaceItems(this.items);
+      } catch (restoreError) {
+        throw new Error(`Sync history state write failed: ${error.message}; items restore failed: ${restoreError.message}`);
+      }
+      throw new Error(`Sync history state write failed: ${error.message}`);
+    }
+    this.items = items;
+    this.state.seen = state.seen;
+    this.onEvent('items', { source: 'all', items: additions, silent: true });
+    return { added: additions.length };
+  }
+
   /**
    * One-time repair: earlier builds stored the app's own UI strings (account labels, the
    * curl example) as QQ messages. Remove those rows so the feed stops showing fakes that
@@ -1382,6 +1575,7 @@ class Manager {
 
   /** clipboard-captured QQ message: routed to a talent, then ingested */
   ingestClipboard(text, meta = {}) {
+    if (this.syncSuspended) return { accept: false, reason: 'desktop monitoring' };
     const { interpretClipboard, clipboardToItem, routeClipboard } = require('./qqClip');
     const cfg = this.cfgFor('qq');
     const rules = {
@@ -1428,6 +1622,7 @@ class Manager {
 
   /** events pushed by the official QQ bot gateway (see core/qqGateway.js) */
   ingestGateway(evt, meta = {}) {
+    if (this.syncSuspended) return { accept: false, reason: 'desktop monitoring' };
     const cfg = this.cfgFor('qq');
     const account = resolveAccount(cfg.accounts, this.settings.talents, evt.channelId || evt.channel || evt.guildId || '');
     const it = makeItem({

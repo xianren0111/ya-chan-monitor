@@ -32,6 +32,7 @@ contextBridge.exposeInMainWorld('yw', {
   logTail: () => ipcRenderer.invoke('log:tail'),
   inspectTalent: (row) => ipcRenderer.invoke('talent:inspect', row),
   addTalent: (text) => ipcRenderer.invoke('talent:add', text),
+  removeTalent: (key) => ipcRenderer.invoke('talent:remove', key),
   hydrateTalent: (row) => ipcRenderer.invoke('talent:hydrate', row),
   testForward: () => ipcRenderer.invoke('forward:test'),
   qqClipTest: (text) => ipcRenderer.invoke('qq:clip-test', text),
@@ -41,6 +42,9 @@ contextBridge.exposeInMainWorld('yw', {
   adoptCandidate: (index, talentKey) => ipcRenderer.invoke('clip:adopt', { index, talentKey }),
   forwardStats: () => ipcRenderer.invoke('forward:stats'),
   mobileStatus: () => ipcRenderer.invoke('mobile:status'),
+  localSyncStatus: () => ipcRenderer.invoke('local-sync:status'),
+  localSyncStart: () => ipcRenderer.invoke('local-sync:start'),
+  localSyncStop: () => ipcRenderer.invoke('local-sync:stop'),
   qqGateway: () => ipcRenderer.invoke('qq:gateway-test'),
   on: (channel, fn) => {
     const map = { feed: 'feed:new', status: 'engine:status', sound: 'play:sound', paused: 'engine:paused' };

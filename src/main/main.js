@@ -14,6 +14,10 @@ const { TelegramBot } = require('../core/telegram');
 const { renderTelegramCard } = require('./telegramCard');
 const { fmtCN } = require('../core/timefmt');
 const { MobileServer } = require('./mobileServer');
+const { LanSyncServer } = require('./lanSyncServer');
+const { newPairingCode } = require('../core/syncCrypto');
+const { exchangeDesktop, recordAlert } = require('../core/syncExchange');
+const { settingsValues } = require('../core/syncSettings');
 const { QqGateway } = require('../core/qqGateway');
 const { alive: winAlive, send: winSend, withWin, wcCall, makeDeadObjectGuard, makeNavigateGuard } = require('./safeWin');
 
@@ -56,6 +60,8 @@ let forwarder = null;
 let tgBot = null;
 let tgMuteTimer = null;
 let mobile = null;
+let lanSync = null;
+let lanSyncError = '';
 let gateway = null;
 let clipTimer = null;
 let clipLast = '';
@@ -128,6 +134,8 @@ async function boot() {
               handle: (msg.extra || {}).handle || (msg.extra || {}).channelId || '',
               online: (msg.metrics || {}).online || 0,
               text: msg.text || '',
+              ts: msg.ts,
+              extra: { emojis: (msg.extra || {}).emojis, timeUnknown: (msg.extra || {}).timeUnknown, tsApprox: (msg.extra || {}).tsApprox },
               emoji: msg.kind === 'live_end' ? '⏹' : msg.kind === 'live_start' ? '🚨' : msg.urgent ? '🚨' : '🔔',
               name,
               title: msg.title || '',
@@ -152,12 +160,14 @@ async function boot() {
 
   tgBot = new TelegramBot({
     getConfig: () => manager.settings,
+    syncAware: () => !!manager.settings.localSync?.enabled,
     renderCard: renderTelegramCard,
     // cursors live in state.json so the getUpdates offset survives a restart: without
     // it a restart replays old commands (a second /sync from ten minutes ago!)
     state: manager.stateFor('telegram', 'bot'),
     log: (m, lvl) => manager.log(m, lvl || 'info'),
     hooks: {
+      monitors: require('../core/monitorCommands').createMonitorCommands(manager, () => winSend(() => win, 'settings:changed')),
       async status() {
         const rows = Object.values(manager.statuses).map((st) => `· ${st.label}：${st.ok === false ? '✗ ' : '✓ '}${String(st.detail || '').slice(0, 60)}`);
         const f = forwarder ? forwarder.stats : {};
@@ -212,6 +222,7 @@ async function boot() {
   startClipWatcher();
   await syncCookies();
   manager.start();
+  await startLocalSyncServer();
 
   if (process.env.YW_BROWSER_TEST) {
     setTimeout(async () => {
@@ -413,6 +424,7 @@ async function boot() {
   });
   app.on('before-quit', () => {
     try { if (tgBot) tgBot.stop(); } catch { /* shutdown */ }
+    if (lanSync) lanSync.stop();
     if (tgMuteTimer) { clearTimeout(tgMuteTimer); tgMuteTimer = null; }
     manager?.stop();
   if (clipTimer) clearInterval(clipTimer);
@@ -437,18 +449,54 @@ function onEvent(kind, payload) {
   if (kind === 'item:new') {
     const dec = notifier.handle(payload);
     if (dec.send) {
+      try { recordAlert(manager, payload); }
+      catch (error) {
+        lanSyncError = `Alert sync failed: ${error.message}`;
+        manager.log(lanSyncError, 'error');
+      }
       unread++;
       refreshTray();
     }
   }
   if (kind === 'log') return;
-  if (kind === 'status') winSend(() => win, 'engine:status', payload);
+  if (kind === 'status' || kind === 'items') winSend(() => win, 'engine:status', payload);
   if (kind === 'item:new') winSend(() => win, 'feed:event:item', payload);
   if (kind === 'log') winSend(() => win, 'engine:log', payload);
   // page-by-page resync progress rides the same fan-out as status/items, so the
   // renderer can show live counts instead of a frozen window for a long sweep
   if (kind === 'resync') winSend(() => win, 'engine:resync', payload);
   if (kind === 'item:new') withWin(() => win, (w) => w.setOverlayIcon && w.setOverlayIcon(overlayBadge(), '新消息'));
+}
+
+async function startLocalSyncServer() {
+  const config = manager.settings.localSync;
+  if (!config || !config.enabled || config.role !== 'desktop' || lanSync) return;
+  const server = new LanSyncServer({
+    code: config.code,
+    claimRequest: (...args) => manager.claimLocalSyncRequest(...args),
+    log: (message, level) => manager.log(message, level),
+    exchange: async (payload) => {
+      const before = JSON.stringify(settingsValues(manager.settings));
+      const result = exchangeDesktop(manager, payload);
+      if (before !== JSON.stringify(settingsValues(manager.settings))) winSend(() => win, 'settings:changed');
+      return result;
+    },
+  });
+  lanSync = server;
+  try {
+    await server.start();
+    lanSyncError = '';
+  } catch (error) {
+    lanSync = null;
+    lanSyncError = `Local sync server failed: ${error.message}`;
+    manager.log(lanSyncError, 'error');
+  }
+}
+
+function localSyncStatus() {
+  const config = manager.settings.localSync || {};
+  return { role: 'desktop', enabled: !!config.enabled, running: !!(lanSync && lanSync.server && lanSync.server.listening),
+    code: config.enabled ? config.code : '', error: lanSyncError };
 }
 
 function overlayBadge() {
@@ -823,6 +871,19 @@ ipcMain.handle('state:get', () => ({
   app: { version: app.getVersion(), dataDir: DATA_DIR, electron: process.versions.electron, chrome: process.versions.chrome },
 }));
 
+ipcMain.handle('local-sync:status', () => localSyncStatus());
+ipcMain.handle('local-sync:start', async () => {
+  if (!manager.settings.localSync?.enabled) manager.configureLocalSync('desktop', newPairingCode(), newPairingCode());
+  await startLocalSyncServer();
+  return localSyncStatus();
+});
+ipcMain.handle('local-sync:stop', () => {
+  manager.disableLocalSync();
+  if (lanSync) lanSync.stop();
+  lanSync = null;
+  lanSyncError = '';
+  return localSyncStatus();
+});
 ipcMain.handle('feed:get', (_e, f) => manager.feed(f || {}));
 ipcMain.handle('feed:read', (_e, ids) => {
   const n = manager.markRead(ids);
@@ -887,6 +948,10 @@ ipcMain.handle('settings:set', async (_e, patch) => {
   if (patch && (patch.telegram || patch.forward)) syncTelegram();
   return redact(manager.settings);
 });
+ipcMain.handle('talent:remove', (_e, key) => ({
+  ok: true,
+  settings: redact(manager.removeTalent(key)),
+}));
 ipcMain.handle('source:check', async (_e, source) => {
   if (source === 'all') {
     await Promise.all(ADAPTERS.map((a) => manager.check(a.source)));

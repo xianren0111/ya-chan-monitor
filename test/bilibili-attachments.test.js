@@ -113,6 +113,18 @@ test('custom emoji remain inline metadata, not post images or an image-post labe
   assert.equal(item.title, '动态');
 });
 
+test('forwarded Bilibili dynamics preserve quoted emoji metadata', () => {
+  const code = '[tv_微笑]';
+  const node = { type: 'RICH_TEXT_NODE_TYPE_EMOJI', orig_text: code, emoji: { icon_url: 'https://i0.hdslb.com/bfs/emote/smile.png' } };
+  const raw = wrap({ __top: { orig: {
+    id_str: '770000000000000009',
+    modules: { module_dynamic: { desc: { text: 'quoted ' + code, rich_text_nodes: [node] } } },
+  } } });
+  const item = bd._internal.fromApi(raw, acc);
+  assert.match(item.text, /\[tv_微笑\]/);
+  assert.deepEqual(item.extra.emojis, [{ text: code, url: node.emoji.icon_url }]);
+});
+
 test('browser media extraction excludes emoji and does not use the account avatar', async () => {
   const emoji = { src: 'https://i0.hdslb.com/bfs/emote/smile.png', closest: () => null };
   const photo = { src: 'https://i0.hdslb.com/bfs/new_dyn/photo.jpg', closest: () => null };
@@ -134,6 +146,41 @@ test('browser media extraction excludes emoji and does not use the account avata
     const result = await bd.check({ account: acc, cfg: { strategy: 'browser' }, state: {}, browser });
     assert.deepEqual(result.items[0].images, withPhoto ? [photo.src] : []);
   }
+});
+
+test('browser-only Bilibili posts preserve inline emoji text and image metadata', async () => {
+  const url = 'https://i0.hdslb.com/bfs/emote/smile.png';
+  const desc = {
+    innerText: 'hello world',
+    querySelectorAll: () => [],
+    cloneNode: () => {
+      let replacement = '';
+      const image = {
+        src: url,
+        getAttribute: (name) => name === 'alt' ? '[tv_微笑]' : '',
+        closest: () => null,
+        replaceWith: (textNode) => { replacement = textNode.textContent; },
+      };
+      return {
+        querySelectorAll: (selector) => selector === 'img' ? [image] : [],
+        get textContent() { return `hello ${replacement} world`; },
+      };
+    },
+  };
+  const row = {
+    querySelector: (selector) => selector.includes('a[href') ? { href: 'https://t.bilibili.com/900123' } :
+      selector === '.bili-dyn-content__orig__desc' ? desc : null,
+    querySelectorAll: () => [],
+  };
+  const browser = { available: true, read: async (_url, { script }) => JSON.parse(vm.runInNewContext(script, {
+    document: {
+      querySelectorAll: () => [row], title: 'Bilibili', body: { innerText: '会员' },
+      createTextNode: (textContent) => ({ textContent }),
+    },
+  })) };
+  const result = await bd.check({ account: acc, cfg: { strategy: 'browser' }, state: {}, browser });
+  assert.equal(result.items[0].text, 'hello [tv_微笑] world');
+  assert.deepEqual(result.items[0].extra.emojis, [{ text: '[tv_微笑]', url }]);
 });
 
 test('a 转发 keeps the quoted original post instead of a bare "转发"', () => {

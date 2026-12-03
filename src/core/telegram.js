@@ -225,15 +225,19 @@ function multipartBody(fields, file) {
 }
 
 class TelegramBot {
-  constructor({ http, getConfig, state, log, hooks, renderCard }) {
+  constructor({ http, getConfig, state, log, hooks, renderCard, syncAware }) {
     this.http = http || require('./util').http;
     this.getConfig = getConfig || (() => ({}));
     this.state = state || {}; // persisted alongside adapter state: {offset, lastErr, ...}
     this.log = log || (() => {});
     this.hooks = hooks || {}; // {status, check, resync, latest, mute, help}
     this.renderCard = renderCard;
+    this.syncAware = syncAware || (() => false);
     this.running = false;
+    this.pollGeneration = 0;
     this.abort = null;
+    this.monitorSessions = new Map();
+    this.monitorSessionId = 0;
     this.stats = { sent: 0, failed: 0, updates: 0, commands: 0, lastAt: 0, lastError: '', lastStatus: 0, nextPollAt: 0 };
   }
 
@@ -312,6 +316,7 @@ class TelegramBot {
       };
       if (opts.parse !== false) payload.parse_mode = 'HTML';
       if (opts.markdown) payload.parse_mode = 'MarkdownV2';
+      if (opts.replyMarkup && i === parts.length - 1) payload.reply_markup = opts.replyMarkup;
       last = await this.call('sendMessage', payload, { timeoutMs: 15000 });
       if (!last.ok && /upgraded to a supergroup/i.test(String(last.description || last.error || ''))) {
         const next = migratedChatId(chatId);
@@ -417,9 +422,44 @@ class TelegramBot {
             this.log(`telegram: avatar unavailable; using initial: ${e.message}`);
           }
         }
+        const emojiMap = new Map();
+        const body = `${fields.title || ''}\n${fields.text || ''}`;
+        for (const emoji of (Array.isArray(fields.extra?.emojis) ? fields.extra.emojis : [])) {
+          if (!emoji || typeof emoji.text !== 'string' || !emoji.text || !body.includes(emoji.text)) continue;
+          try {
+            const parsed = new URL(emoji.url);
+            if (parsed.protocol !== 'https:' || !/(^|\.)(hdslb\.com|bilibili\.com)$/i.test(parsed.hostname)) {
+              this.log(`telegram: emoji unavailable; retaining text ${emoji.text}: unsupported image URL`);
+              continue;
+            }
+            emojiMap.set(emoji.text, parsed.href);
+          } catch (e) {
+            this.log(`telegram: emoji unavailable; retaining text ${emoji.text}: ${e.message}`);
+          }
+        }
+        const entries = [...emojiMap].slice(0, 32);
+        if (emojiMap.size > entries.length) this.log('telegram: too many custom emojis; remaining codes stay as text');
+        const downloads = new Map();
+        const emojiData = [];
+        for (let i = 0; i < entries.length; i += 4) {
+          const batch = await Promise.all(entries.slice(i, i + 4).map(async ([text, emojiUrl]) => {
+            try {
+              if (!downloads.has(emojiUrl)) downloads.set(emojiUrl, this.fetchImage(emojiUrl, { ...opts, minImageBytes: 1 }));
+              const blob = await downloads.get(emojiUrl);
+              if (!blob || blob.buffer.length > 512000) throw new Error('image unavailable or too large');
+              return { text, dataUrl: imageDataUrl(blob) };
+            } catch (e) {
+              this.log(`telegram: emoji unavailable; retaining text ${text}: ${e.message}`);
+              return null;
+            }
+          }));
+          emojiData.push(...batch.filter(Boolean));
+        }
+        if (emojiData.length) card = { ...card, emojiData };
         const image = await this.renderCard(card);
         if (image && image.coverError) this.log(`telegram: cover unavailable; sending information card without cover: ${image.coverError}`);
         if (image && image.avatarError) this.log(`telegram: avatar unavailable; using initial: ${image.avatarError}`);
+        for (const error of (image && image.emojiErrors) || []) this.log(`telegram: emoji unavailable; retaining text: ${error}`);
         if (!image || !image.buffer || !image.buffer.length) throw new Error('生成的图片为空');
         const caption = shortCaption(fields);
         const silent = !!fields.silent || !!opts.silent;
@@ -593,6 +633,10 @@ class TelegramBot {
       '/now [来源] 立刻检查更新',
       '/sync [天数] [来源] 强制同步最近 N 天（静默补档）',
       '/latest [条数] 最新内容',
+      '/manage 按钮管理监控',
+      '/monitors [页码] 查看监控链接',
+      '/monitor_add &lt;链接&gt; 添加监控',
+      '/monitor_remove &lt;链接或标识&gt; 移除单个监控',
       '/mute 30 静音 30 分钟（0 = 取消静音）',
       '/help 本说明',
       '',
@@ -616,8 +660,149 @@ class TelegramBot {
     all: 'all',
   };
 
-  /** turn one update into a reply string (never throws) */
+  monitorAccessError(chatId) {
+    const c = this.creds();
+    if (!this.allowed(chatId)) return '未授权：这个会话不在允许列表里。';
+    if (!c.chatId && !(c.cfg.allowChats || []).length) return '请先在设置中配置 Telegram chat_id 或允许列表，再管理监控。';
+    if (!this.hooks.monitors) return '此运行环境未接入监控管理。';
+    return '';
+  }
+
+  monitorSession(chatId, userId) {
+    const key = `${chatId}:${userId}`;
+    const session = this.monitorSessions.get(key);
+    if (session && session.expires > Date.now()) return session;
+    this.monitorSessions.delete(key);
+    return null;
+  }
+
+  monitorMenu(chatId, userId) {
+    for (const [key, session] of this.monitorSessions) {
+      if (session.expires <= Date.now()) this.monitorSessions.delete(key);
+    }
+    if (this.monitorSessions.size >= 100) this.monitorSessions.delete(this.monitorSessions.keys().next().value);
+    const session = { id: `${Date.now().toString(36)}${(++this.monitorSessionId).toString(36)}${Math.random().toString(36).slice(2, 8)}`, expires: Date.now() + 10 * 60000, phase: 'menu' };
+    this.monitorSessions.set(`${chatId}:${userId}`, session);
+    return this.monitorButtons(session, '选择操作：', [
+      [{ text: '➕ 添加链接', action: 'add' }, { text: '➖ 移除监控', action: 'remove' }],
+    ]);
+  }
+
+  monitorButtons(session, text, rows) {
+    return {
+      text,
+      replyMarkup: { inline_keyboard: rows.map((row) => row.map((button) => ({
+        text: button.text, callback_data: `mon:${session.id}:${button.action}`,
+      }))) },
+    };
+  }
+
+  monitorAddResult(result) {
+    if (result.error) return `操作失败：${escHTML(result.error)}`;
+    const notes = (result.notes || []).map((note) => escHTML(note)).join('\n');
+    return `已${result.updated ? '更新' : '添加'}监控：${escHTML(result.row.name)}${notes ? '\n' + notes : ''}\n来源若已停用，请在应用设置中启用。`;
+  }
+
+  async handleMonitorCallback(callback) {
+    const msg = callback.message;
+    const chatId = msg && msg.chat ? String(msg.chat.id) : '';
+    const userId = callback.from && callback.from.id != null ? String(callback.from.id) : '';
+    const match = /^mon:([a-z0-9]+):([a-z]+)(?::([a-zA-Z0-9]+))?$/.exec(String(callback.data || ''));
+    const session = chatId && userId ? this.monitorSession(chatId, userId) : null;
+    const error = this.monitorAccessError(chatId) || (!match || !session || session.id !== match[1] ? '菜单已过期或属于其他用户，请重新发送 /manage。' : '');
+    const ack = await this.call('answerCallbackQuery', { callback_query_id: callback.id, ...(error ? { text: error, show_alert: true } : {}) });
+    if (!ack.ok) this.log(`telegram: callback acknowledgement failed: ${ack.error}`, 'error');
+    if (error) return null;
+    const action = match[2];
+    const value = match[3];
+    const back = [{ text: '返回', action: 'back' }, { text: '取消', action: 'cancel' }];
+    if (action === 'cancel') {
+      this.monitorSessions.delete(`${chatId}:${userId}`);
+      return '已取消监控管理。';
+    }
+    if (action === 'back') return this.monitorMenu(chatId, userId);
+    if (action === 'add' && session.phase === 'menu') {
+      session.phase = 'add';
+      return this.monitorButtons(session, '请发送一个要添加的链接。发送 /cancel 可取消。', [[{ text: '取消', action: 'cancel' }]]);
+    }
+    const platforms = {
+      bili: { label: 'Bilibili', sources: ['bilibiliDynamic', 'bilibiliLive'] },
+      twitter: { label: 'X / Twitter', sources: ['twitter'] },
+      youtube: { label: 'YouTube', sources: ['youtube'] },
+      twitch: { label: 'Twitch', sources: ['twitch'] },
+      missevan: { label: 'MissEvan', sources: ['missevan'] },
+    };
+    if (action === 'remove' && session.phase === 'menu') {
+      session.phase = 'platform';
+      return this.monitorButtons(session, '选择平台：', [
+        [{ text: 'Bilibili', action: 'platform:bili' }, { text: 'X / Twitter', action: 'platform:twitter' }],
+        [{ text: 'YouTube', action: 'platform:youtube' }, { text: 'Twitch', action: 'platform:twitch' }],
+        [{ text: 'MissEvan', action: 'platform:missevan' }],
+        back,
+      ]);
+    }
+    if (action === 'platform' && session.phase === 'platform' && platforms[value]) {
+      session.platform = value;
+      session.entries = (await this.hooks.monitors.list()).filter((entry) => platforms[value].sources.includes(entry.source));
+      session.phase = 'entries';
+      return this.monitorEntryPage(session, platforms[value].label, 0);
+    }
+    if (action === 'page' && session.phase === 'entries' && /^\d+$/.test(value || '')) {
+      return this.monitorEntryPage(session, platforms[session.platform].label, Number(value));
+    }
+    if (action === 'select' && session.phase === 'entries' && /^\d+$/.test(value || '')) {
+      const entry = session.entries[Number(value)];
+      if (!entry) return '该监控项不存在，请重新发送 /manage。';
+      session.selected = entry;
+      session.phase = 'confirm';
+      return this.monitorButtons(session, `确认移除：\n${escHTML(entry.label)}\n${escHTML(entry.link)}\n其他链接不受影响。`, [
+        [{ text: '确认移除', action: 'confirm' }, { text: '取消', action: 'cancel' }],
+      ]);
+    }
+    if (action === 'confirm' && session.phase === 'confirm') {
+      const selected = session.selected;
+      session.phase = 'done';
+      const current = await this.hooks.monitors.list();
+      if (!current.some((entry) => entry.selector === selected.selector && entry.link === selected.link)) {
+        return '该监控项已更改或移除，请重新发送 /manage。';
+      }
+      const result = await this.hooks.monitors.remove(selected.selector);
+      this.monitorSessions.delete(`${chatId}:${userId}`);
+      return result.error ? `操作失败：${escHTML(result.error)}` : `已移除监控：${escHTML(result.entry.link)}\n其他链接不受影响。`;
+    }
+    return '操作已过期，请重新发送 /manage。';
+  }
+
+  monitorEntryPage(session, platform, page) {
+    const pages = Math.max(1, Math.ceil(session.entries.length / 8));
+    if (page >= pages) return '页码超出范围，请重新发送 /manage。';
+    const rows = session.entries.slice(page * 8, (page + 1) * 8).map((entry, index) => {
+      const kind = entry.source === 'bilibiliDynamic' ? '动态'
+        : entry.source === 'bilibiliLive' ? '直播'
+        : entry.source === 'missevan' ? (entry.part === 'room' ? '直播' : '主页') : '';
+      return [{
+        text: `${String(entry.label).slice(0, 50)}${kind ? ` (${kind})` : ''} · ${entry.link}`.slice(0, 100),
+        action: `select:${page * 8 + index}`,
+      }];
+    });
+    const navigation = [];
+    if (page > 0) navigation.push({ text: '上一页', action: `page:${page - 1}` });
+    if (page + 1 < pages) navigation.push({ text: '下一页', action: `page:${page + 1}` });
+    if (navigation.length) rows.push(navigation);
+    rows.push([{ text: '返回', action: 'back' }, { text: '取消', action: 'cancel' }]);
+    return this.monitorButtons(session, `${escHTML(platform)}：${session.entries.length ? `选择要移除的账号或链接（${page + 1}/${pages}）：` : '没有可移除的监控链接。'}`, rows);
+  }
+
+  /** turn one update into a reply (never throws) */
   async handleUpdate(update) {
+    if (update.callback_query) {
+      try {
+        return await this.handleMonitorCallback(update.callback_query);
+      } catch (e) {
+        this.log(`telegram monitor menu failed: ${e.message}`, 'error');
+        return `监控管理失败：${escHTML(e.message)}`;
+      }
+    }
     const msg = update.message || update.channel_post || update.edited_message;
     if (!msg || !msg.from || msg.bot) return null; // our own echo, a callback, etc.
     const chatId = String(msg.chat ? msg.chat.id : '');
@@ -659,6 +844,24 @@ class TelegramBot {
       return null; // nothing to say when people leave
     }
     const text = String(msg.text || '').trim();
+    const userId = msg.from.id != null ? String(msg.from.id) : '';
+    const session = userId ? this.monitorSession(chatId, userId) : null;
+    if (/^\/cancel(?:@[a-z0-9_]+)?$/i.test(text) && session) {
+      this.monitorSessions.delete(`${chatId}:${userId}`);
+      return '已取消监控管理。';
+    }
+    if (update.message && session && session.phase === 'add' && !text.startsWith('/')) {
+      const error = this.monitorAccessError(chatId);
+      if (error) return error;
+      try {
+        const result = await this.hooks.monitors.add(text);
+        if (!result.error) this.monitorSessions.delete(`${chatId}:${userId}`);
+        return this.monitorAddResult(result);
+      } catch (e) {
+        this.log(`telegram monitor add failed: ${e.message}`, 'error');
+        return `添加失败：${escHTML(e.message)}`;
+      }
+    }
     if (!text.startsWith('/') && !/^\/start/.test(text)) {
       // plain message: remember the id so 设置 can one-click it
       // record the id, but keep 最近会话 (private) and 最近群组 (group) apart: the
@@ -692,6 +895,12 @@ class TelegramBot {
         case 'help':
         case 'h':
           return this.helpText();
+        case 'manage': {
+          const error = this.monitorAccessError(chatId);
+          if (error) return error;
+          if (!userId) return '无法识别用户，请在私聊中使用。';
+          return this.monitorMenu(chatId, userId);
+        }
         case 'status':
         case 'st': {
           const fn = this.hooks.status;
@@ -729,6 +938,32 @@ class TelegramBot {
             )
             .join('\n');
         }
+        case 'monitors':
+        case 'monitor_add':
+        case 'monitor_remove': {
+          const c = this.creds();
+          if (!c.chatId && !(c.cfg.allowChats || []).length) {
+            return '请先在设置中配置 Telegram chat_id 或允许列表，再管理监控。';
+          }
+          if (!this.hooks.monitors) return '此运行环境未接入监控管理。';
+          if (name === 'monitors') {
+            if (args[0] && !/^[1-9]\d*$/.test(args[0])) return '用法：/monitors [页码]';
+            const entries = await this.hooks.monitors.list();
+            if (!entries.length) return '没有可列出的监控链接。QQ 频道需在应用中配置。';
+            const pages = Math.ceil(entries.length / 5);
+            const page = Number(args[0] || 1);
+            if (page > pages) return `页码超出范围，共 ${pages} 页。`;
+            const lines = entries.slice((page - 1) * 5, page * 5).map((entry) =>
+              `· ${escHTML(entry.label.slice(0, 100))}${entry.enabled ? '' : '（来源已停用）'}\n${escHTML(entry.link)}\n<code>${escHTML(entry.selector)}</code>`
+            );
+            return `<b>监控链接 ${page}/${pages}</b>\n${lines.join('\n\n')}\n\nQQ 频道需在应用中配置。`;
+          }
+          if (args.length !== 1) return `用法：/${name} &lt;${name === 'monitor_add' ? '链接' : '链接或标识'}&gt;`;
+          const result = await this.hooks.monitors[name === 'monitor_add' ? 'add' : 'remove'](args[0]);
+          if (result.error) return `操作失败：${escHTML(result.error)}`;
+          if (name === 'monitor_remove') return `已移除监控：${escHTML(result.entry.link)}\n其他链接不受影响。`;
+          return this.monitorAddResult(result);
+        }
         case 'mute': {
           const mins = Number(args[0]);
           if (!Number.isFinite(mins)) return '用法：/mute 30（分钟，0 = 取消静音）';
@@ -755,14 +990,15 @@ class TelegramBot {
    * One long-poll cycle. `retries: 0` plus an HTTP timeout larger than the server
    * timeout matters here: with retries the call would duplicate updates.
    */
-  async pollOnce() {
+  async pollOnce(generation) {
     const c = this.creds();
-    const timeout = Math.max(0, Math.min(50, Number(c.cfg.pollTimeout) || 25));
+    const timeout = Math.max(0, Math.min(this.syncAware() ? 5 : 50, Number(c.cfg.pollTimeout) || 25));
     const r = await this.call(
       'getUpdates',
-      { offset: this.state.offset || 0, timeout, allowed_updates: ['message', 'channel_post', 'edited_message'] },
+      { offset: this.state.offset || 0, timeout, allowed_updates: ['message', 'channel_post', 'edited_message', 'callback_query'] },
       { timeoutMs: (timeout + 20) * 1000, retries: 0 }
     );
+    if (generation !== undefined && generation !== this.pollGeneration) return { ok: false, skipped: 'stopped' };
     if (!r.ok) {
       this.state.lastPollError = r.error || 'getUpdates failed';
       if (/Unauthorized|401/i.test(String(r.error))) this.state.fatal = 'token 无效（401 Unauthorized）';
@@ -773,10 +1009,17 @@ class TelegramBot {
     this.state.fatal = '';
     const updates = r.result || [];
     for (const u of updates) {
+      if (generation !== undefined && generation !== this.pollGeneration) return { ok: false, skipped: 'stopped' };
       try {
         const reply = await this.handleUpdate(u);
-        const chatId = u.message && u.message.chat ? String(u.message.chat.id) : u.channel_post && u.channel_post.chat ? String(u.channel_post.chat.id) : '';
-        if (reply && chatId) await this.send(reply, { chatId, rawHtml: true });
+        if (generation !== undefined && generation !== this.pollGeneration) return { ok: false, skipped: 'stopped' };
+        const msg = u.message || u.channel_post || u.edited_message || (u.callback_query && u.callback_query.message);
+        const chatId = msg && msg.chat ? String(msg.chat.id) : '';
+        if (reply && chatId) {
+          const response = typeof reply === 'string' ? { text: reply } : reply;
+          const sent = await this.send(response.text, { chatId, rawHtml: true, replyMarkup: response.replyMarkup });
+          if (!sent.ok) this.log(`telegram: command reply failed: ${sent.error}`, 'error');
+        }
       } catch (e) {
         this.log(`telegram update processing failed: ${e.message}`, 'error');
       }
@@ -788,17 +1031,24 @@ class TelegramBot {
 
   async start() {
     if (this.running) return { ok: true, already: true };
+    const generationBeforeWait = this.pollGeneration;
+    if (this.abort) {
+      await this.abort;
+      if (generationBeforeWait !== this.pollGeneration) return { ok: false, skipped: 'stopped' };
+      if (this.running) return { ok: true, already: true };
+    }
     const c = this.creds();
     if (!c.token) return { ok: false, error: '缺少 bot token' };
     if (c.cfg.commands === false) return { ok: false, skipped: '指令功能已在设置里关闭' };
     this.running = true;
+    const generation = ++this.pollGeneration;
     this.log(`telegram bot started receiving commands (offset=${this.state.offset || 0})`);
     const loop = async () => {
       let backoff = 3000;
-      while (this.running) {
+      while (this.running && this.pollGeneration === generation) {
         const t0 = Date.now();
-        const r = await this.pollOnce().catch((e) => ({ ok: false, error: e.message }));
-        if (!this.running) break;
+        const r = await this.pollOnce(generation).catch((e) => ({ ok: false, error: e.message }));
+        if (!this.running || this.pollGeneration !== generation) break;
         if (r.ok) {
           backoff = 3000;
           // a batch full of updates means there is more waiting: poll immediately
@@ -810,15 +1060,20 @@ class TelegramBot {
           this.stats.lastError = r.error || 'poll failed';
           this.stats.nextPollAt = Date.now() + backoff;
           await new Promise((res) => setTimeout(res, backoff));
-          if (!this.running) break;
+          if (!this.running || this.pollGeneration !== generation) break;
           backoff = Math.min(60000, backoff * 2);
           if (this.state.fatal) {
+            if (this.syncAware() && /409/.test(this.state.fatal)) {
+              this.log(`telegram: ${this.state.fatal}; retrying after local sync failover`, 'warn');
+              backoff = Math.max(backoff, 30000);
+              continue;
+            }
             this.log(`telegram polling stopped: ${this.state.fatal}`, 'error');
             break;
           }
         }
       }
-      this.running = false;
+      if (this.pollGeneration === generation) this.running = false;
     };
     this.abort = loop();
     return { ok: true };
@@ -826,6 +1081,7 @@ class TelegramBot {
 
   stop() {
     this.running = false;
+    this.pollGeneration++;
     return { ok: true, stats: { ...this.stats } };
   }
 

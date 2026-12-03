@@ -16,6 +16,8 @@ const { TelegramBot } = require('../core/telegram');
 const { renderWebCard } = require('../core/telegramCard');
 const { fmtCN } = require('../core/timefmt');
 const { logText } = require('../core/util');
+const { PhoneSync } = require('./phoneSync');
+const { newPairingCode } = require('../core/syncCrypto');
 
 /** fetch with a timeout, mirroring core/util.http's result shape */
 async function webHttp(url, opts = {}) {
@@ -71,7 +73,15 @@ function nativeHttp() {
         data: opts.body || undefined,
         connectTimeout: opts.timeoutMs || 20000,
         readTimeout: opts.timeoutMs || 20000,
+        ...(opts.raw ? { responseType: 'arraybuffer' } : {}),
       });
+      if (opts.raw) {
+        const ok = r.status >= 200 && r.status < 300;
+        if (!ok) return { ok: false, status: r.status, body: null, error: `HTTP ${r.status}`, headers: r.headers || {} };
+        if (typeof r.data !== 'string') return { ok: false, status: r.status, body: null, error: 'Invalid binary response', headers: r.headers || {} };
+        const binary = atob(r.data);
+        return { ok: true, status: r.status, body: Uint8Array.from(binary, (c) => c.charCodeAt(0)), headers: r.headers || {} };
+      }
       const text = typeof r.data === 'string' ? r.data : JSON.stringify(r.data ?? '');
       let json = null;
       try {
@@ -89,6 +99,9 @@ function createEngine({ onNotify, http, store } = {}) {
   const st = store || new WebStore();
   const forwarder = new Forwarder({ getSettings: () => manager.getSettings(), http: httpFn, log: (m) => manager.log(m), renderCard: renderWebCard });
   const manager = new Manager({ store: st, http: httpFn, forwarder, onEvent });
+  let phoneSync = null;
+  let engineStarted = false;
+  const monitors = require('../core/monitorCommands').createMonitorCommands(manager, () => emit('settings:changed'));
 
   /* A Capacitor WebView *is* the user's monitor app on Android, so this host runs a
      real TelegramBot: alerts can go through it and remote commands work. Only the
@@ -97,12 +110,14 @@ function createEngine({ onNotify, http, store } = {}) {
   let mutedUntil = 0;
   const tgBot = new TelegramBot({
     http: httpFn,
+    syncAware: () => !!manager.settings.localSync?.enabled,
     renderCard: renderWebCard,
     getConfig: () => manager.getSettings(),
     // offset lives in the persisted store: a restart must not replay old commands
     state: manager.stateFor('telegram', 'bot'),
     log: (m, lvl) => manager.log(m, lvl || 'info'),
     hooks: {
+      monitors,
       async status() {
         const rows = Object.values(manager.statuses).map(
           (st2) => `· ${st2.label}：${st2.ok === false ? '✗ ' : '✓ '}${String(st2.detail || '').slice(0, 60)}`
@@ -165,6 +180,8 @@ function createEngine({ onNotify, http, store } = {}) {
               handle: (msg.extra || {}).handle || (msg.extra || {}).channelId || '',
               online: (msg.metrics || {}).online || 0,
               text: msg.text || '',
+              ts: msg.ts,
+              extra: { emojis: (msg.extra || {}).emojis, timeUnknown: (msg.extra || {}).timeUnknown, tsApprox: (msg.extra || {}).tsApprox },
               emoji: msg.kind === 'live_end' ? '⏹' : msg.kind === 'live_start' ? '🚨' : msg.urgent ? '🚨' : '🔔',
               name: (person && person.name) || String(msg.accountLabel || msg.author || '').split(' · ')[0].trim() || msg.accountId || '',
               title: msg.title || '',
@@ -191,16 +208,53 @@ function createEngine({ onNotify, http, store } = {}) {
     const t = manager.settings.telegram || {};
     const hasToken = !!(manager.settings.forward && String(manager.settings.forward.telegramToken || '').trim());
     try {
-      if (!hasToken || t.commands === false) {
+      if (!hasToken || t.commands === false || manager.syncSuspended) {
         if (tgBot.running) tgBot.stop();
         return;
       }
-      if (!tgBot.running) tgBot.start().catch(() => {});
-    } catch {
-      /* never let the bot break the host */
+      if (!tgBot.running) tgBot.start().catch((error) => manager.log(`telegram startup failed: ${error.message}`, 'error'));
+    } catch (error) {
+      manager.log(`telegram startup failed: ${error.message}`, 'error');
     }
   }
-  startTelegram();
+  if (!(manager.settings.localSync && manager.settings.localSync.enabled && manager.settings.localSync.role === 'phone')) startTelegram();
+
+  function localTransport() {
+    const capacitor = typeof window !== 'undefined' && window.Capacitor;
+    if (!capacitor || !capacitor.isPluginAvailable || !capacitor.isPluginAvailable('LanSync')) return null;
+    return (capacitor.Plugins && capacitor.Plugins.LanSync) || capacitor.registerPlugin('LanSync');
+  }
+
+  function makePhoneSync() {
+    return new PhoneSync({
+      manager,
+      transport: localTransport(),
+      connected: () => {
+        if (engineStarted && !manager.syncSuspended) {
+          tgBot.stop();
+          manager.setSyncSuspended(true);
+        }
+      },
+      disconnected: () => {
+        if (engineStarted && manager.syncSuspended) {
+          manager.setSyncSuspended(false);
+          startTelegram();
+        }
+      },
+      alert: async (item) => {
+        await deliver(item, true);
+        emit('feed:new', { item, notify: true, urgent: String(item.kind || '').startsWith('live') });
+      },
+      changed: () => emit('settings:changed'),
+      log: (message, level) => manager.log(message, level),
+    });
+  }
+
+  function localSyncStatus() {
+    const config = manager.settings.localSync || {};
+    return { role: 'phone', available: !!localTransport(), enabled: !!config.enabled,
+      ...(phoneSync ? phoneSync.status : { connected: false, error: '', lastSync: 0 }) };
+  }
 
   function onEvent(kind, payload) {
     if (kind === 'log') return;
@@ -210,6 +264,17 @@ function createEngine({ onNotify, http, store } = {}) {
     // can watch page-by-page counts the same way in both builds
     if (kind === 'resync') { emit('engine:resync', payload); return; }
     if (kind !== 'item:new') return;
+    if (manager.settings.localSync?.enabled && manager.settings.localSync.role === 'phone') {
+      try {
+        const notified = { ...(manager.state.localSyncNotified || {}), [payload.id]: Date.now() };
+        const keys = Object.keys(notified);
+        for (const key of keys.slice(0, Math.max(0, keys.length - 1000))) delete notified[key];
+        manager.store.replaceState({ ...manager.state, localSyncNotified: notified });
+        manager.state.localSyncNotified = notified;
+      } catch (error) {
+        manager.log(`Local sync alert deduplication failed: ${error.message}`, 'error');
+      }
+    }
     deliver(payload);
     emit('feed:new', { item: payload, notify: true, urgent: String(payload.kind || '').startsWith('live') });
   }
@@ -227,7 +292,7 @@ function createEngine({ onNotify, http, store } = {}) {
     }
   }
 
-  async function deliver(item) {
+  async function deliver(item, strict = false) {
     // native notification when the Capacitor plugin exists, otherwise the
     // configured outbound forwarder (ntfy / telegram / webhook)
     const LN = typeof window !== 'undefined' && window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.LocalNotifications;
@@ -247,9 +312,10 @@ function createEngine({ onNotify, http, store } = {}) {
           ],
         });
       } catch (e) {
-        manager.log('Local notification failed: ' + e.message);
+        manager.log('Local notification failed: ' + e.message, 'error');
+        if (strict) throw e;
       }
-    }
+    } else if (strict) throw new Error('Local notifications are unavailable');
     // /mute from the bot also silences the local banner while the window is open
     if (onNotify && !(mutedUntil && Date.now() < mutedUntil)) onNotify(item);
   }
@@ -274,12 +340,18 @@ function createEngine({ onNotify, http, store } = {}) {
       };
     },
     feed: (f) => manager.feed(f || {}),
+    monitors: () => monitors.list(),
+    monitorAdd: (link) => monitors.add(link),
+    monitorRemove: (selector) => monitors.remove(selector),
     markRead: (ids) => manager.markRead(ids),
     clearFeed: (s) => manager.clearFeed(s),
     housekeepQQ: (options) => manager.housekeepQQ(options),
     async setSettings(patch) {
       manager.saveSettings(patch);
       return require('../core/config').redact(manager.settings);
+    },
+    async removeTalent(key) {
+      return { ok: true, settings: require('../core/config').redact(manager.removeTalent(key)) };
     },
     async loadOlder(source, accountKey) {
       const res = await manager.loadOlder(source, accountKey);
@@ -311,7 +383,7 @@ function createEngine({ onNotify, http, store } = {}) {
       manager.saveSettings({ forward: { telegramChat: id } });
       return { ok: true, chatId: id };
     },
-    tgStart: async () => tgBot.start(),
+    tgStart: async () => manager.syncSuspended ? { ok: false, error: '桌面端正在运行，手机机器人已暂停' } : tgBot.start(),
     tgStop: async () => tgBot.stop(),
     tgMute: async (minutes) => {
       mutedUntil = Number(minutes) > 0 ? Date.now() + Number(minutes) * 60000 : 0;
@@ -360,6 +432,34 @@ function createEngine({ onNotify, http, store } = {}) {
       }),
     forwardStats: () => ({ enabled: forwarder.enabled, provider: manager.settings.forward.provider, ...forwarder.stats }),
     mobileStatus: async () => ({ running: false, enabled: false, error: '手机页面由桌面端提供' }),
+    localSyncStatus: async () => localSyncStatus(),
+    async localSyncNow() {
+      if (!phoneSync) throw new Error('Phone is not paired');
+      await phoneSync.runOnce();
+      return localSyncStatus();
+    },
+    async localSyncPair(code) {
+      if (!localTransport()) throw new Error('Local sync is available only in the Android app');
+      if (manager.settings.localSync?.enabled) throw new Error('Local sync is already configured');
+      const state = { ...manager.state };
+      delete state.localSyncCursor;
+      delete state.localSyncNotified;
+      manager.store.replaceState(state);
+      delete manager.state.localSyncCursor;
+      delete manager.state.localSyncNotified;
+      manager.configureLocalSync('phone', String(code || '').trim(), newPairingCode());
+      phoneSync = makePhoneSync();
+      await phoneSync.start();
+      return localSyncStatus();
+    },
+    async localSyncStop() {
+      manager.disableLocalSync();
+      if (phoneSync) phoneSync.stop();
+      phoneSync = null;
+      if (engineStarted && manager.syncSuspended) manager.setSyncSuspended(false);
+      startTelegram();
+      return localSyncStatus();
+    },
     exportJson: () => JSON.stringify(manager.exportJson()),
     openExternal: (u) => {
       if (/^https?:\/\//i.test(u || '')) window.open(u, '_blank', 'noopener');
@@ -378,13 +478,24 @@ function createEngine({ onNotify, http, store } = {}) {
       };
     },
     async start() {
+      if (engineStarted) return true;
       const perm = await ensureNotifPermission();
       if (perm !== 'none') manager.log(`Notification permission: ${perm}`);
-      manager.start();
+      engineStarted = true;
+      if (manager.settings.localSync?.enabled && manager.settings.localSync.role === 'phone') {
+        manager.setSyncSuspended(true);
+        phoneSync = makePhoneSync();
+        await phoneSync.start();
+      } else {
+        manager.start();
+      }
       return true;
     },
     notifPermission: ensureNotifPermission,
     stop() {
+      engineStarted = false;
+      if (phoneSync) phoneSync.stop();
+      if (manager.settings.localSync?.enabled) tgBot.stop();
       manager.stop();
     },
     manager,

@@ -83,6 +83,38 @@ test('talents: rows merge by key, disable cleanly, extend to new people', () => 
   assert.equal(added.qq.accounts.find((a) => a.talent === 'newbie').channelId, 'ch9');
 });
 
+test('removing people persists across edits and restarts without removing independent accounts', () => {
+  let saved = {};
+  const store = {
+    loadSettings: () => structuredClone(saved),
+    saveSettings: (settings) => { saved = structuredClone(settings); },
+    loadState: () => ({}),
+    loadItems: () => [],
+    flushNow: () => {},
+  };
+  const manager = new Manager({ store });
+  manager.saveSettings({ twitter: { accounts: [{ key: 'independent', username: 'independent' }] } });
+  manager.removeTalent('yahchan');
+  for (const source of ['twitter', 'bilibiliDynamic', 'bilibiliLive', 'youtube', 'twitch', 'qq', 'missevan']) {
+    assert.ok(manager.settings[source].accounts.every((account) => account.talent !== 'yahchan'), source);
+  }
+  assert.ok(manager.settings.twitter.accounts.some((account) => account.key === 'independent'));
+  assert.ok(manager.settings.bilibiliLive.accounts.some((account) => account.talent === 'kanoa'));
+  manager.removeTalent('kanoa');
+  manager.saveSettings({ general: { sound: false } });
+  assert.deepEqual(manager.settings.talents, []);
+  manager.stop();
+
+  const restored = new Manager({ store });
+  assert.deepEqual(restored.settings.talents, []);
+  assert.ok(restored.settings.twitter.accounts.some((account) => account.key === 'independent'));
+  assert.throws(() => restored.removeTalent('missing'), /未找到/);
+  restored.saveSettings({ talents: [{ ...DEFAULTS_TALENTS[0] }] });
+  assert.deepEqual(restored.settings.talents.map((person) => person.key), ['yahchan']);
+  assert.ok(restored.settings.bilibiliLive.accounts.some((account) => account.talent === 'yahchan'));
+  restored.stop();
+});
+
 test('talents: "!" in an override box retires just that derived row', () => {
   const c = normalize({ twitter: { accounts: [{ key: 'yaaahchan888', username: 'yaaahchan888', enabled: false }] } });
   assert.deepEqual(c.twitter.accounts.map((a) => a.username), ['yahchan88']);

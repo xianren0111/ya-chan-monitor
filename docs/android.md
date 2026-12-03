@@ -1,10 +1,40 @@
 # Android build (WebView / Capacitor)
 
+The native Material Views rewrite is in progress. A navigation shell, initial
+feed (including manual history sync), live and diagnostics views, monitor link, person renaming, polling,
+Telegram and forwarding controls,
+and a native-to-engine bridge are wired into an experimental native dashboard,
+but that dashboard is not yet activated. The current UI and data storage remain
+in the existing WebView until all native screens are ready. On narrow screens,
+the WebView shows tabs for feed, live, diagnostics and settings below the header.
+
 The monitoring engine is Node-free in the browser build (`npm run web:build` →
 `src/web/out/engine.js`), and `scripts/webview-check.js`
 proves it boots inside a sandboxed Chromium page with **`require`, `process`,
 `Buffer` and `module` all `undefined`** — the same constraints an Android WebView
 applies. So an APK is a packaging job, not a rewrite.
+
+## Local sync with Windows
+
+In the desktop app, enable **设置 → ⑮ 局域网同步** and copy the pairing code.
+On Android, open the same settings section, enter the code and enable sync.
+Both devices must be on the same IPv4 LAN, with clocks within five minutes.
+Allow UDP 8792 for discovery and TCP 8791 for connections through the Windows
+firewall on trusted private networks; Wi-Fi client isolation prevents discovery.
+Keep the pairing code secret. Sync messages are encrypted; credentials such as
+tokens and cookies remain local to each device.
+
+The desktop's monitoring list and supported notification preferences replace
+the phone's corresponding settings on first pairing. Subsequent offline edits
+merge by latest edit time. While connected, the phone pauses monitoring and
+Telegram command polling, receives desktop alerts as local notifications, and
+syncs history. It resumes monitoring after disconnection. Read and starred
+states are local; the desktop retains the most recent 500 sync alerts, and a
+gap is reported if the phone misses older ones. A network partition or an
+in-flight check may cause duplicate alerts. Android can suspend the WebView in
+the background, so background monitoring and alert delivery are not guaranteed.
+Physical Windows–Android discovery, notification delivery, and failover still
+need verification on real devices.
 
 ## 1. What already runs there (verified)
 
@@ -39,10 +69,17 @@ Prerequisites:
   `cap init` or `cap add android` again.
 
 ```powershell
+.\build-android-debug.bat --check # Check prerequisites using the project-local JDK and SDK
+.\build-android-debug.bat         # Build the debug APK
 .\build.bat android --check   # Prerequisites only
 .\build.bat android --debug   # Debug APK, automatic debug signing
 .\build.bat android           # Signed release APK
 ```
+
+The debug helper prefers the JDK 17 and Android SDK in `.cache` when present,
+and otherwise uses the configured environment. It calls the existing build
+script directly through Node.js. The APK still uses the WebView interface;
+neither the native redesign nor background monitoring is activated.
 
 Release builds require an existing keystore and four local environment
 variables: `YACHAN_KEYSTORE_FILE` (prefer an absolute path),
@@ -66,7 +103,7 @@ The builder regenerates the web bundle/UI, runs Capacitor sync, then uses
 are checked with `apksigner verify` before copying into `dist/release/`.
 Release output: `yachan-watch-<version>.apk`; debug output:
 `yachan-watch-<version>-debug.apk`. `SHA256SUMS.txt` records file hashes.
-Staging preserves existing outputs. `versionName` comes from `package.json`;
+Staging replaces an existing output with the same filename. `versionName` comes from `package.json`;
 increment Android `versionCode` in `android/app/build.gradle` for future updates.
 
 `app-web/index.html` 是 WebView 入口（`scripts/build-webui.js` 由桌面端同一份

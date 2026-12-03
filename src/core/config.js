@@ -225,6 +225,10 @@ function reconcileAccounts(defs, user) {
 
 function normalize(user) {
   const cfg = merge(structuredClone(DEFAULTS), user || {});
+  // Legacy lists are patches; a list saved after removal is authoritative.
+  if (user?.talentsComplete === true && Array.isArray(user.talents)) {
+    cfg.talents = reconcileTalents([], user.talents);
+  }
   if (user?.forward?.telegramPhoto === false && user.forward.telegramLink === undefined) cfg.forward.telegramLink = true;
   cfg.general.maxItems = Math.max(50, Math.min(5000, Number(cfg.general.maxItems) || 600));
   const { clampDays } = require('./history');
@@ -304,6 +308,7 @@ const SECRET_GROUPS = {
   qq: ['botSecret', 'bridgeToken'],
   forward: ['ntfyToken', 'telegramToken', 'pushoverApp', 'pushoverUser', 'webhookToken'],
   mobile: ['token'],
+  localSync: ['code'],
 };
 
 /** Replace secret values with a presence marker so settings can be sent to the UI. */
@@ -315,6 +320,7 @@ function redact(cfg) {
       if (typeof v === 'string' && v) out[group][k] = '__SET__'; // never leak a tail of the secret
     }
   }
+  if (out.localSync) delete out.localSync.records;
   return out;
 }
 

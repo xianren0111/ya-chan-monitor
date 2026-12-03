@@ -281,8 +281,8 @@ async function addFromText(http, talents, text) {
   }
   if (!rec.name && rec.xHandles[0]) rec.name = '@' + rec.xHandles[0];
   if (!rec.name && parsed.name) rec.name = parsed.name;
-  if (!rec.biliUid && !rec.biliRoom && !rec.xHandles.length && !rec.youtubeHandle && !rec.youtubeChannelId && !rec.twitchHandle && !rec.qqChannel) {
-    return { error: '没有识别出任何可监视的账号（支持 B站空间/直播间、X、YouTube、Twitch、QQ 频道链接或数字 ID）', notes };
+  if (!rec.biliUid && !rec.biliRoom && !rec.xHandles.length && !rec.youtubeHandle && !rec.youtubeChannelId && !rec.twitchHandle && !rec.missEvanId && !rec.qqChannel) {
+    return { error: '没有识别出任何可监视的账号（支持 B站空间/直播间、X、YouTube、Twitch、猫耳FM、QQ 频道链接或数字 ID）', notes };
   }
   const merged = mergeTalent(talents, rec);
   if (merged.mergedInto && merged.mergedInto !== merged.row.key)

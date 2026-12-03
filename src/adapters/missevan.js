@@ -349,6 +349,7 @@ function roomItems(ctx, room, state) {
 
 /** live check, throttled so a fast interval does not hammer the room API */
 async function liveCheck(ctx, state) {
+  if (ctx.account.live === false) return { items: [], live: false, note: '该账号的直播监控已停用' };
   const uid = uidOf(ctx.account);
   let roomId = String(ctx.account.roomId || ctx.cfg.roomId || state.discoveredRoom || '');
   if (!roomId && uid && ctx.cfg.live !== false) {
@@ -399,7 +400,7 @@ module.exports = {
     const liv = uid || ctx.account.roomId || ctx.cfg.roomId || state.discoveredRoom ? await liveCheck(ctx, state) : { items: [], live: false };
     all.push(...liv.items);
     let apiErr = null;
-    if (strategy !== 'browser') {
+    if (strategy !== 'browser' && uid) {
       for (const feed of FEEDS) {
         try {
           const r = await fetchFeed(ctx, feed, uid);

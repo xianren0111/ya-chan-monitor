@@ -308,8 +308,12 @@ function fromApi(raw, account) {
     if (at.images && at.images.length && !images.length) images = at.images.map(upscale);
     if (at.type === 'origin' && at.refId && !title) title = `转发 · ${at.author || '原动态'}`;
   }
-  const nodes = desc.rich_text_nodes || [];
-  const emojiNodes = [...nodes, ...(opusBox.summary?.rich_text_nodes || [])];
+  const nodes = Array.isArray(desc.rich_text_nodes) ? desc.rich_text_nodes : [];
+  const originDynamic = raw.orig?.modules?.module_dynamic || {};
+  const originOpus = originDynamic.opus || originDynamic.major?.opus || {};
+  const emojiNodes = [nodes, opusBox.summary?.rich_text_nodes,
+    originDynamic.desc?.rich_text_nodes || raw.orig?.desc?.rich_text_nodes,
+    originOpus.summary?.rich_text_nodes].flatMap((value) => Array.isArray(value) ? value : []);
   const emojis = emojiNodes
     .filter((n) => n.type === 'RICH_TEXT_NODE_TYPE_EMOJI' && n.emoji?.icon_url)
     .map((n) => ({ text: n.orig_text || n.text || n.emoji.text || '', url: upscale(n.emoji.icon_url) }))
@@ -452,7 +456,25 @@ async function browserFetch(ctx, mid) {
         .map((img) => img.currentSrc || img.src)
         .filter((url) => /^https?:\\/\\//.test(url) && !/\\/bfs\\/emote\\//.test(url))
         .slice(0, 4);
-      const text = q('.bili-dyn-content__orig__desc') || q('.bili-dyn-content') || q('.dynamic-content') || q('.text');
+      let text = q('.bili-dyn-content__orig__desc') || q('.bili-dyn-content') || q('.dynamic-content') || q('.text');
+      const emojis = [];
+      const body = el.querySelector('.bili-dyn-content__orig__desc') || el.querySelector('.bili-dyn-content') ||
+        el.querySelector('.dynamic-content') || el.querySelector('.text');
+      if (!raw && body && body.cloneNode && body.querySelectorAll) {
+        const clone = body.cloneNode(true);
+        for (const img of clone.querySelectorAll('img')) {
+          const url = img.currentSrc || img.src || '';
+          const code = img.getAttribute('alt') || img.getAttribute('title') || '';
+          if (!code || !/^https:\\/\\//.test(url) ||
+              (!/\\/bfs\\/emote\\//.test(url) && !img.closest('[class*="emoji"]'))) continue;
+          emojis.push({ text: code, url });
+          img.replaceWith(document.createTextNode(code));
+        }
+        if (emojis.length) {
+          for (const br of clone.querySelectorAll('br')) br.replaceWith(document.createTextNode('\\n'));
+          text = (clone.textContent || text).trim();
+        }
+      }
       if (!text && !a && !raw && !id) return;
       const item = {
         id,
@@ -461,6 +483,7 @@ async function browserFetch(ctx, mid) {
         text: (text || '').slice(0, 1200),
         time: q('.bili-dyn-time') || q('.time'),
         images,
+        emojis,
         index: i,
       };
       const existing = item.id ? out.findIndex((row) => row.id === item.id) : -1;
@@ -489,7 +512,8 @@ async function browserFetch(ctx, mid) {
     __href: o.href,
     type: /live\.bilibili/.test(o.href || '') ? 'DYNAMIC_TYPE_LIVE_RCMD' : 'DYNAMIC_TYPE_WORD',
     modules: {
-      module_dynamic: { desc: { text: o.text, type: 'DYNAMIC_TYPE_WORD' } },
+      module_dynamic: { desc: { text: o.text, type: 'DYNAMIC_TYPE_WORD',
+        rich_text_nodes: (o.emojis || []).map((emoji) => ({ type: 'RICH_TEXT_NODE_TYPE_EMOJI', orig_text: emoji.text, emoji: { icon_url: emoji.url } })) } },
       module_author: { name: ctx.account.label, mid: Number(mid), pub_time: 0 },
     },
     images: o.images || (o.img ? [o.img] : []),

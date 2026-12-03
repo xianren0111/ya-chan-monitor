@@ -96,10 +96,15 @@ class WebStore {
   }
 
   loadSettings() {
-    return this.read('settings', {});
+    return this.readAssembled('settings', {});
   }
   saveSettings(o) {
     this.write('settings', o);
+  }
+  replaceSettings(o) {
+    const json = JSON.stringify(o);
+    this.ls.setItem(this.k + 'settings', json);
+    delete this.pending.settings;
   }
   loadState() {
     return this.readAssembled('state', { __seen__: {} });

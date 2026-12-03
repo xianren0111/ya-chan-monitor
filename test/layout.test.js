@@ -54,6 +54,30 @@ test('watch-list summaries refresh names, platform coverage, disabled state and 
   assert.ok(row.dataset.searchText.includes('groupname'));
 });
 
+test('removing a person displays failures and uses saved settings only on success', async () => {
+  const start = appjs.indexOf('    const del = el(', appjs.indexOf('function renderTalentsGroup()'));
+  const end = appjs.indexOf('    const acts = ', start);
+  const button = {};
+  const messages = [];
+  let response = { ok: false, error: 'cannot save' };
+  const oldSettings = { talents: [{ key: 'one' }, { key: 'two' }] };
+  const newSettings = { talents: [{ key: 'two' }] };
+  const context = {
+    el: () => button, t: { key: 'one' }, store: { settings: oldSettings },
+    talentEditor: { openKey: 'one' }, api: { removeTalent: async () => response },
+    renderSettings: () => {}, renderSources: () => {}, setStatus: (message) => messages.push(message),
+  };
+  vm.runInNewContext(appjs.slice(start, end), context);
+  await button.onclick();
+  assert.equal(context.store.settings, oldSettings);
+  assert.match(messages.pop(), /cannot save/);
+  assert.equal(button.disabled, false);
+  response = { ok: true, settings: newSettings };
+  await button.onclick();
+  assert.equal(context.store.settings, newSettings);
+  assert.equal(context.talentEditor.openKey, null);
+});
+
 test('feed timestamps retain absolute and unknown times without relative age suffixes', () => {
   const start = appjs.indexOf('<header class="ihead">', appjs.indexOf('rail + `<header'));
   const header = appjs.slice(start, appjs.indexOf('</header>', start) + '</header>'.length);
@@ -481,6 +505,48 @@ test('renderer: settings pane is reachable without a wheel', () => {
   assert.ok(appjs.includes("'回到顶部'"), 'back-to-top control exists');
   assert.ok(html.includes('id="settings" tabindex="0"'), 'pane is keyboard-focusable');
   assert.ok(appjs.includes("'PageDown'") && appjs.includes("sc.scrollTop +="), 'keyboard scrolling fallback present');
+});
+
+test('settings shortcuts scroll the chosen section below the sticky navigation', () => {
+  const nav = {
+    children: [], hidden: true,
+    append(button) { this.children.push(button); },
+    getBoundingClientRect: () => ({ height: 50 }),
+  };
+  const scrolls = [];
+  const scroller = {
+    scrollTop: 250,
+    clientTop: 0,
+    getBoundingClientRect: () => ({ top: 100 }),
+    scrollTo: (options) => scrolls.push(options),
+  };
+  let sectionTop = 700;
+  const section = {
+    open: false, classList: { toggle() {} },
+    querySelector: () => ({ textContent: '设置 ▾' }),
+    getBoundingClientRect: () => ({ top: sectionTop }),
+  };
+  const store = { tab: 'settings' };
+  const context = vm.createContext({
+    store, $: () => nav, esc: String,
+    getComputedStyle: () => ({ paddingTop: '14px' }),
+    document: {
+      querySelectorAll: () => [section],
+      querySelector: () => scroller,
+    },
+    el: (_tag, _className, text) => ({ textContent: text }),
+  });
+  vm.runInContext(appjs.slice(appjs.indexOf('function renderViewNav()'), appjs.indexOf('function showTab(')), context);
+  context.renderViewNav();
+  nav.children[0].onclick();
+  assert.equal(section.open, true);
+  assert.equal(scrolls[0].top, 778);
+  sectionTop = -500;
+  nav.children[0].onclick();
+  assert.equal(scrolls[1].top, 0, 'scroll position is not negative');
+  store.tab = 'feed';
+  context.renderViewNav();
+  assert.equal(nav.hidden, true);
 });
 
 /* ---------- Material 3 layer (v1.5.0) ---------- */

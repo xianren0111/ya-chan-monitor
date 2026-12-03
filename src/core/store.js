@@ -255,6 +255,11 @@ class Store {
     this.writeAtomic(this.paths.settings, obj, 'settings');
   }
 
+  replaceSettings(obj) {
+    this.saveSettings(obj);
+    if (this.lastWriteError) throw new Error(`Settings write failed: ${this.lastWriteError.message}`);
+  }
+
   /** state = { [sourceKey]: {...}, __seen__: {itemId: tsMs} } */
   loadState() {
     return this.read(this.paths.state, { __seen__: {} }, 'state');

@@ -486,12 +486,17 @@ Telegram receives that image via `sendPhoto` with a short caption containing the
 type, author and original link (for example, `【直播开播】 Kanoa` followed by the room URL).
 The event label is shared with the card heading, so the alert's nature is visible without
 opening the image; post bodies are not repeated in the caption.
+The source appears beneath the name; the footer shows post publication time instead
+of repeating the source, marks approximate or unknown times, and retains live timing.
 Cards use an available profile avatar, falling back to the name initial. Bilibili live
 avatars come from already-loaded room metadata and can be retained through stream end;
 YouTube avatars are taken from community posts only when the author channel matches.
 Notifications may also reuse an archived Bilibili dynamic avatar for the exact same
 configured talent. No extra Bilibili API request is made for avatars. Missing or
 unavailable avatars fall back to the initial.
+Custom Bilibili emoji in post text are fetched from Bilibili's image hosts and drawn
+inline on both Telegram card paths. Failed or unsupported images retain their text
+codes and are logged; at most 32 distinct codes are loaded per card.
 The first available post image or live cover is embedded in the card; use the link for
 other media or video. Cards are limited to 96 body lines, with an explicit truncation
 notice directing readers to the original. Generation or upload failures are logged and
@@ -507,6 +512,14 @@ Bot extras: `getUpdates` long-poll loop with `pollTimeout`, offset persisted in
 `bootstrap` for first-contact pairing), `migratedChatId()` handling when a supergroup is
 upgraded (the old id stops working and the `migrate_to_chat_id` field says where it went), and
 commands `/status` `/now [来源]` `/sync [天数] [来源]` `/latest [条数]` `/mute N` `/help`
+and `/monitors [page]`, `/monitor_add <link>`, `/monitor_remove <link-or-source:key>`.
+Monitor management requires a configured Telegram chat ID or allow-list; bootstrap
+access alone cannot change or list monitors. Bilibili, X, YouTube, Twitch and
+MissEvan accounts are supported; configure QQ channels in the application.
+Removal affects one link, not the person's other links. Adding a Bilibili link may
+also discover its companion profile or room. A disabled source must be enabled
+in settings before it is polled. Android WebView command polling is not reliable
+while the app is backgrounded.
 (alias map `x|bili|yt|qq|ms`).
 
 ## 13. Time handling

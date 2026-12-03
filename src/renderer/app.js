@@ -1105,7 +1105,7 @@ function renderTelegramGroup() {
   fmtNote.textContent =
     '通知格式（v1.6.0 起）：人名 + 标题 + 封面/开播截图 + 链接，一条一张图，不再附带正文摘要；若图床拒绝 Telegram 直接抓取，程序会自己下载后按图片上传发送。';
   swAlerts.i.onchange = () => saveTelegram({ alerts: swAlerts.i.checked });
-  const swCmd = sw('允许远程指令', tg.commands !== false, '跑 getUpdates，在手机上发 /status /now /sync /latest /mute');
+  const swCmd = sw('允许远程指令', tg.commands !== false, '跑 getUpdates；发送 /manage 用按钮添加或移除监控');
   swCmd.i.onchange = () => {
     saveTelegram({ commands: swCmd.i.checked });
     if (!swCmd.i.checked) api.tgStop && api.tgStop().catch(() => {});
@@ -1632,7 +1632,11 @@ function patchTalent(key, patch) {
   for (const row of document.querySelectorAll('.trow[data-talent-key]')) {
     if (row.dataset.talentKey === key) refreshTalentRow(row, list.find((t) => t.key === key));
   }
-  api.setSettings({ talents: list });
+  const edited = { talents: list };
+  if (patch.missEvanRoom) {
+    edited.missevan = { accounts: (store.settings.missevan?.accounts || []).filter((a) => a.talent === key).map((a) => ({ ...a, roomId: String(patch.missEvanRoom), live: true })) };
+  }
+  api.setSettings(edited);
   setStatus(`已更新 ${patch.name || key}`);
   renderSources();
 }
@@ -1745,13 +1749,19 @@ function renderTalentsGroup() {
     };
     const del = el('button', 'btn tiny ghost', '移除');
     del.onclick = async () => {
-      const list = (store.settings.talents || []).filter((x) => x.key !== t.key);
-      store.settings.talents = list;
-      if (talentEditor.openKey === t.key) talentEditor.openKey = null;
-      await api.setSettings({ talents: list });
-      renderSettings();
-      renderSources();
-      setStatus('已从名单移除');
+      del.disabled = true;
+      try {
+        const result = await api.removeTalent(t.key);
+        if (!result.ok) throw new Error(result.error || '移除失败');
+        store.settings = result.settings;
+        if (talentEditor.openKey === t.key) talentEditor.openKey = null;
+        renderSettings();
+        renderSources();
+        setStatus('已从名单移除');
+      } catch (error) {
+        del.disabled = false;
+        setStatus('移除失败：' + error.message);
+      }
     };
     const acts = el('div', 'row2');
     acts.style.marginTop = '8px';
@@ -1914,6 +1924,71 @@ function acc(title, open, bodyNodes) {
   bodyNodes.forEach((n) => b.appendChild(n));
   d.appendChild(b);
   return d;
+}
+
+function renderLocalSyncGroup() {
+  const box = el('div');
+  const detail = el('div', 'hint', '正在读取局域网同步状态…');
+  const controls = el('div', 'row2');
+  const code = input('text', '', { placeholder: '输入电脑显示的配对码', autocomplete: 'off' });
+  const action = el('button', 'btn', '启用');
+  const stop = el('button', 'btn ghost', '停止同步');
+  controls.append(code, action, stop);
+  box.append(detail, controls, el('div', 'hint', '同一局域网：首次配对以电脑名单为准；断开后手机恢复监控，网络中断时可能出现重复提醒。凭据不会同步。'));
+  const panel = acc('⑮ 局域网同步', false, [box]);
+  if (!api.localSyncStatus) {
+    detail.textContent = '此运行环境不支持局域网同步。';
+    controls.hidden = true;
+    return panel;
+  }
+  async function update() {
+    try {
+      const state = await api.localSyncStatus();
+      if (!panel.isConnected) return;
+      const desktop = state.role === 'desktop';
+      code.hidden = desktop || state.enabled;
+      action.hidden = desktop && !!state.enabled && state.running;
+      stop.hidden = !state.enabled;
+      action.disabled = !desktop && !state.available;
+      action.textContent = desktop ? (state.enabled ? '重试启动' : '在电脑启用同步') : (state.enabled ? '立即同步' : '配对电脑');
+      const message = desktop
+        ? (state.enabled ? (state.running ? `电脑同步已启用。配对码：${state.code}` : '电脑同步未启动') : '尚未启用。')
+        : (!state.available ? '仅 Android 应用支持配对。' : !state.enabled ? '尚未配对。' : state.connected ? '已连接电脑；手机监控已暂停。' : '电脑未连接；手机监控运行中。');
+      detail.textContent = message + (state.error ? ` ${state.error}` : '') + (state.warning ? ` ${state.warning}` : '');
+    } catch (error) {
+      if (panel.isConnected) detail.textContent = `读取同步状态失败：${error.message}`;
+    }
+    if (panel.isConnected) setTimeout(update, 5000);
+  }
+  action.onclick = async () => {
+    action.disabled = true;
+    try {
+      const state = await api.localSyncStatus();
+      let result;
+      if (state.role === 'desktop') result = await api.localSyncStart();
+      else if (state.enabled) result = await api.localSyncNow();
+      else result = await api.localSyncPair(code.value);
+      await refreshAll(false);
+      setStatus(result.error ? `局域网同步：${result.error}` : '局域网同步设置已保存');
+    } catch (error) {
+      detail.textContent = `局域网同步失败：${error.message}`;
+      action.disabled = false;
+    }
+  };
+  stop.onclick = async () => {
+    if (!window.confirm('停止同步并解除配对？监控名单和历史会保留。')) return;
+    stop.disabled = true;
+    try {
+      await api.localSyncStop();
+      await refreshAll(false);
+      setStatus('局域网同步已停止');
+    } catch (error) {
+      detail.textContent = `停止同步失败：${error.message}`;
+      stop.disabled = false;
+    }
+  };
+  setTimeout(update, 0);
+  return panel;
 }
 
 /**
@@ -2598,7 +2673,8 @@ function renderSettings() {
     ]),
     renderIntegrityGroup(),
     renderTelegramGroup(),
-    renderNetworkGroup()
+    renderNetworkGroup(),
+    renderLocalSyncGroup()
   );
 }
 async function saveGeneral(patch) {
@@ -2799,10 +2875,12 @@ function renderViewNav() {
     b.onclick = () => {
       a.open = true;
       const scroller = document.querySelector('.content');
-      // zoom is on the children, so scrollBy of the element offset inside the scroller
-      const top = a.offsetTop - 8;
-      if (scroller) scroller.scrollTo({ top, behavior: 'smooth' });
-      a.scrollIntoView({ block: 'start' });
+      if (scroller) {
+        const inset = parseFloat(getComputedStyle(scroller).paddingTop) || 0;
+        const top = scroller.scrollTop + a.getBoundingClientRect().top
+          - scroller.getBoundingClientRect().top - scroller.clientTop - inset - nav.getBoundingClientRect().height - 8;
+        scroller.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+      }
       groups.forEach((g) => g.classList.toggle('navactive', g === a));
     };
     nav.append(b);
@@ -2898,6 +2976,7 @@ function bind() {
     deb = setTimeout(() => { store.query = e.target.value; renderFeed(); }, 180);
   });
   if (api.on) {
+    api.on('settings:changed', () => refreshAll(false));
     api.on('feed', (data) => {
       if (!data || !data.item) return;
       store.items.unshift({ ...data.item, read: false });

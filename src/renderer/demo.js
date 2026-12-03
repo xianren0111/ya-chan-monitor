@@ -139,6 +139,7 @@
     async markRead(ids) { const set = new Set(ids); items.forEach((i) => { if (!set.size || set.has(i.id)) i.read = true; }); return ids ? ids.length : items.length; },
     async clearFeed() { items.length = 0; return 0; },
     async setSettings(p) { return p; },
+    async removeTalent() { return { ok: false, error: '预览模式不可用' }; },
     async check(s) { return { status: statuses.find((x) => x.source === s) }; },
     // 回溯 stub: adds a batch of older items so the control can be reviewed
     async loadOlder(source) {

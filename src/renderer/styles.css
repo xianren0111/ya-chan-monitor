@@ -98,6 +98,7 @@ button,input,select,textarea{font-family:inherit}
 .content:focus-visible{outline:1px solid var(--glass)}
 /* sticky jump bar: settings never depend on finding a scrollbar */
 .viewnav{position:sticky;top:0;z-index:3;display:flex;flex-wrap:wrap;gap:6px;padding:8px 16px;margin:0 -16px 8px;background:linear-gradient(var(--bg2),var(--bg2) 70%,transparent);}
+.viewnav[hidden]{display:none}
 .navchip{border:1px solid var(--line2);background:var(--panel);color:var(--ink2);border-radius:999px;padding:5px 11px;font-size:12px;cursor:pointer}
 .navchip:hover{color:#fff;border-color:var(--glass)}
 .navchip.wide{font-weight:600}
@@ -230,7 +231,21 @@ mark{background:#4a3a10;color:var(--amber);padding:0 2px;border-radius:3px}
 ::-webkit-scrollbar{width:9px;height:9px}
 ::-webkit-scrollbar-thumb{background:#1b3444;border:2px solid #0a1620;border-radius:6px}
 ::-webkit-scrollbar-track{background:#0a1620}
-@media (max-width:940px){.layout{grid-template-columns:1fr}.side{display:none}}
+@media (max-width:940px){
+  .bar{flex-wrap:wrap;gap:6px;padding:8px 10px}
+  .brand{flex:1 1 165px;min-width:0}
+  .brand > div{min-width:0}
+  .bar .sub{display:none}
+  .logo{flex:none}
+  .live-strip{flex:1 1 130px;min-width:0}
+  .bar-actions{flex:1 1 100%;flex-wrap:wrap;gap:6px}
+  .layout{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
+  .side{display:block;border-right:0;border-bottom:1px solid var(--line)}
+  .side > .tabs{grid-template-columns:repeat(4,minmax(0,1fr));padding:6px}
+  .side > .sources,.side > .side-foot{display:none}
+  .viewnav{flex-wrap:nowrap;overflow-x:auto;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch}
+  .viewnav .navchip{flex:none;white-space:nowrap}
+}
 
 /* ---- history (backfill) controls ---- */
 .histbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:12px 2px 4px;margin-top:6px;border-top:1px dashed var(--line)}

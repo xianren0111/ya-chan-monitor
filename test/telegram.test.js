@@ -3,6 +3,9 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const { TelegramBot, splitText, escHTML, LIMIT, alertCaption, CAPTION_LIMIT } = require('../src/core/telegram');
+const { createMonitorCommands } = require('../src/core/monitorCommands');
+const { Manager } = require('../src/core/manager');
+const { WebStore } = require('../src/web/webStore');
 
 function fake(opts = {}) {
   const calls = [];
@@ -26,6 +29,241 @@ function fake(opts = {}) {
   });
   return { bot, calls, logs, state };
 }
+
+test('Telegram monitor commands require an explicitly authorized chat and validate input', async () => {
+  let changes = 0;
+  const hooks = { monitors: {
+    list: () => [{ source: 'twitter', key: 'name', selector: 'twitter:name', label: '<name>', link: 'https://x.com/name', enabled: true }],
+    add: async () => { changes++; return { row: { name: '<name>' }, notes: [] }; },
+    remove: () => { changes++; return { entry: { link: 'https://x.com/name' } }; },
+  } };
+  const update = (text, id = '111') => ({ message: { text, from: { id: 1 }, chat: { id, type: 'private' } } });
+  const { bot } = fake({ hooks });
+  assert.match(await bot.handleUpdate(update('/monitors')), /&lt;name&gt;/);
+  assert.match(await bot.handleUpdate(update('/monitor_add https://x.com/name')), /已添加/);
+  assert.match(await bot.handleUpdate(update('/monitor_remove twitter:name')), /已移除/);
+  assert.match(await bot.handleUpdate(update('/monitor_remove')), /用法/);
+  assert.match(await bot.handleUpdate(update('/monitor_remove twitter:name', '222')), /未授权/);
+  assert.equal(changes, 2);
+  const bootstrap = fake({ hooks, config: { forward: { telegramToken: 'TOK', telegramChat: '' }, telegram: { bootstrap: true } } }).bot;
+  assert.match(await bootstrap.handleUpdate(update('/monitor_add https://x.com/name')), /请先/);
+  assert.equal(changes, 2);
+});
+
+test('Telegram monitor menu uses buttons to add a link and confirm removal', async () => {
+  let updates = [];
+  let added = '';
+  let removed = '';
+  const entries = [{
+    source: 'bilibiliLive', selector: `bilibiliLive:${'a'.repeat(100)}`,
+    label: '主播', link: 'https://live.bilibili.com/123', enabled: true,
+  }];
+  const { bot, calls } = fake({
+    routes: { getUpdates: () => ({ ok: true, status: 200, json: { ok: true, result: updates } }) },
+    hooks: { monitors: {
+      list: () => entries,
+      add: async (link) => {
+        if (!link.startsWith('https://')) return { error: '无效链接' };
+        added = link;
+        return { row: { name: '新人' } };
+      },
+      remove: (selector) => { removed = selector; return { entry: entries[0] }; },
+    } },
+  });
+  let id = 0;
+  const message = (text) => ({ update_id: ++id, message: { text, from: { id: 1 }, chat: { id: 111, type: 'private' } } });
+  const callback = (data, user = 1, chat = 111) => ({
+    update_id: ++id, callback_query: { id: String(id), data, from: { id: user }, message: { chat: { id: chat, type: 'private' } } },
+  });
+  const poll = async (update) => {
+    updates = [update];
+    await bot.pollOnce();
+    return calls.filter((call) => call.url.endsWith('/sendMessage')).at(-1)?.body;
+  };
+  const button = (payload, label) => payload.reply_markup.inline_keyboard.flat().find((item) => item.text === label).callback_data;
+  let reply = await poll(message('/manage'));
+  assert.ok(calls.find((call) => call.url.endsWith('/getUpdates')).body.allowed_updates.includes('callback_query'));
+  reply = await poll(callback(button(reply, '➕ 添加链接')));
+  assert.match(reply.text, /发送.*链接/);
+  reply = await poll(message('not a link'));
+  assert.match(reply.text, /无效链接/);
+  reply = await poll(message('https://x.com/new_user'));
+  assert.equal(added, 'https://x.com/new_user');
+  assert.match(reply.text, /已添加/);
+  reply = await poll(message('/manage'));
+  reply = await poll(callback(button(reply, '➖ 移除监控')));
+  reply = await poll(callback(button(reply, 'Bilibili')));
+  const select = reply.reply_markup.inline_keyboard[0][0];
+  assert.ok(Buffer.byteLength(select.callback_data) <= 64);
+  reply = await poll(callback(select.callback_data));
+  assert.equal(removed, '');
+  reply = await poll(callback(button(reply, '确认移除')));
+  assert.equal(removed, entries[0].selector);
+  assert.match(reply.text, /已移除/);
+  assert.ok(calls.some((call) => call.url.endsWith('/answerCallbackQuery')));
+});
+
+test('Telegram monitor menus reject unauthorized, stale and cross-user actions', async () => {
+  let removed = 0;
+  const entries = Array.from({ length: 10 }, (_, i) => ({
+    source: 'twitter', selector: `twitter:user${i}`, label: `user${i}`,
+    link: `https://x.com/user${i}`, enabled: true,
+  }));
+  const { bot, calls } = fake({ hooks: { monitors: {
+    list: () => entries,
+    add: async () => ({ error: 'invalid' }),
+    remove: () => { removed++; return { entry: entries[0] }; },
+  } } });
+  const msg = (text, user = 1, chat = 111) => ({ message: { text, from: { id: user }, chat: { id: chat, type: 'private' } } });
+  const callback = (data, user = 1, chat = 111) => ({ callback_query: {
+    id: 'callback', data, from: { id: user }, message: { chat: { id: chat, type: 'private' } },
+  } });
+  const find = (reply, label) => reply.replyMarkup.inline_keyboard.flat().find((item) => item.text === label).callback_data;
+  assert.match(await bot.handleUpdate(msg('/manage', 1, 222)), /未授权/);
+  let reply = await bot.handleUpdate(msg('/manage'));
+  const remove = find(reply, '➖ 移除监控');
+  assert.equal(await bot.handleUpdate(callback(remove, 2)), null);
+  assert.equal(calls.at(-1).body.show_alert, true);
+  reply = await bot.handleUpdate(callback(remove));
+  reply = await bot.handleUpdate(callback(find(reply, 'X / Twitter')));
+  reply = await bot.handleUpdate(callback(find(reply, '下一页')));
+  assert.match(reply.text, /2\/2/);
+  reply = await bot.handleUpdate(callback(reply.replyMarkup.inline_keyboard[0][0].callback_data));
+  const confirm = find(reply, '确认移除');
+  entries.splice(8, 1);
+  assert.match(await bot.handleUpdate(callback(confirm)), /已更改或移除/);
+  assert.equal(removed, 0);
+  assert.match(await bot.handleUpdate(callback(confirm)), /过期/);
+  reply = await bot.handleUpdate(msg('/manage'));
+  const add = find(reply, '➕ 添加链接');
+  bot.monitorSessions.get('111:1').expires = Date.now() - 1;
+  assert.equal(await bot.handleUpdate(callback(add)), null);
+  assert.equal(calls.at(-1).body.show_alert, true);
+});
+
+test('Telegram menu removes only the chosen real account and cancel prevents adding', async () => {
+  const store = new WebStore();
+  const manager = new Manager({ store, http: async () => ({ ok: false, status: 404 }) });
+  const commands = createMonitorCommands(manager);
+  const { bot } = fake({ hooks: { monitors: commands } });
+  const msg = (text) => ({ message: { text, from: { id: 1 }, chat: { id: 111, type: 'private' } } });
+  const click = async (data) => bot.handleUpdate({ callback_query: {
+    id: 'callback', data, from: { id: 1 }, message: { chat: { id: 111, type: 'private' } },
+  } });
+  const buttons = (reply) => reply.replyMarkup.inline_keyboard.flat();
+  try {
+    const help = await bot.handleUpdate(msg('/help'));
+    assert.match(help, /\/manage/);
+    assert.match(help, /&lt;链接&gt;/);
+    let reply = await bot.handleUpdate(msg('/manage'));
+    reply = await click(buttons(reply).find((b) => b.text === '➕ 添加链接').callback_data);
+    assert.match(reply.text, /链接/);
+    assert.match(await bot.handleUpdate(msg('/cancel')), /已取消/);
+    assert.equal(await bot.handleUpdate(msg('https://x.com/after_cancel')), null);
+    assert.ok(!commands.list().some((entry) => entry.link === 'https://x.com/after_cancel'));
+
+    reply = await bot.handleUpdate(msg('/manage'));
+    reply = await click(buttons(reply).find((b) => b.text === '➖ 移除监控').callback_data);
+    reply = await click(buttons(reply).find((b) => b.text === 'X / Twitter').callback_data);
+    reply = await click(buttons(reply).find((b) => b.text.includes('https://x.com/yahchan88')).callback_data);
+    reply = await click(buttons(reply).find((b) => b.text === '确认移除').callback_data);
+    assert.match(reply, /已移除/);
+    assert.ok(!commands.list().some((entry) => entry.link === 'https://x.com/yahchan88'));
+    assert.ok(commands.list().some((entry) => entry.link === 'https://x.com/yaaahchan888'));
+  } finally {
+    manager.stop();
+  }
+  const restored = new Manager({ store });
+  assert.ok(!createMonitorCommands(restored).list().some((entry) => entry.link === 'https://x.com/yahchan88'));
+});
+
+test('monitor commands add and remove one link without resurrecting it on restart', async () => {
+  const values = new Map();
+  const backend = {
+    getItem: (key) => values.has(key) ? values.get(key) : null,
+    setItem: (key, value) => values.set(key, String(value)),
+    removeItem: (key) => values.delete(key),
+  };
+  const store = new WebStore({ backend });
+  const manager = new Manager({ store, http: async () => ({ ok: false, status: 404 }) });
+  const commands = createMonitorCommands(manager);
+  const before = commands.list();
+  assert.ok(before.some((m) => m.link === 'https://x.com/yahchan88'));
+  const added = await commands.add('https://www.twitch.tv/test_new_channel');
+  assert.ok(!added.error, added.error);
+  assert.ok(commands.list().some((m) => m.link === 'https://www.twitch.tv/test_new_channel'));
+  const removed = commands.remove('https://twitter.com/yahchan88');
+  assert.ok(!removed.error, removed.error);
+  assert.ok(!commands.list().some((m) => m.link === 'https://x.com/yahchan88'));
+  assert.ok(commands.list().some((m) => m.link === 'https://x.com/yaaahchan888'));
+  assert.ok(commands.list().some((m) => m.link === 'https://live.bilibili.com/25760587'));
+  assert.ok(commands.remove('https://x.com/yahchan88').error);
+  assert.match((await commands.add('https://www.twitch.tv/test_new_channel')).error, /已在监控名单/);
+  assert.ok(!(await commands.add('https://x.com/another_creator')).error);
+  assert.ok(!commands.list().some((m) => m.link === 'https://x.com/yahchan88'));
+  manager.stop();
+  const restored = new Manager({ store: new WebStore({ backend }), http: manager.http });
+  assert.ok(!createMonitorCommands(restored).list().some((m) => m.link === 'https://x.com/yahchan88'));
+  assert.ok(createMonitorCommands(restored).list().some((m) => m.link === 'https://x.com/yaaahchan888'));
+});
+
+test('monitor list paginates without exposing other pages', async () => {
+  const entries = Array.from({ length: 6 }, (_, i) => ({
+    selector: `twitter:user${i}`, label: `user${i}`, link: `https://x.com/user${i}`, enabled: true,
+  }));
+  const { bot } = fake({ hooks: { monitors: { list: () => entries } } });
+  const update = (text) => ({ message: { text, from: { id: 1 }, chat: { id: '111', type: 'private' } } });
+  assert.match(await bot.handleUpdate(update('/monitors')), /1\/2/);
+  const second = await bot.handleUpdate(update('/monitors 2'));
+  assert.match(second, /twitter:user5/);
+  assert.doesNotMatch(second, /twitter:user0/);
+  assert.match(await bot.handleUpdate(update('/monitors 3')), /超出范围/);
+});
+
+test('monitor links remove only the selected source and preserve other identities', async () => {
+  const manager = new Manager({ store: new WebStore(), http: async () => ({ ok: false, status: 404 }) });
+  const commands = createMonitorCommands(manager);
+  assert.ok(!commands.remove('https://space.bilibili.com/1377545740/dynamic').error);
+  assert.ok(commands.list().some((m) => m.link === 'https://live.bilibili.com/25760587'));
+  assert.ok(!commands.remove('https://www.youtube.com/channel/UC5k7bnDqybM_etGKfVMXWvQ').error);
+  assert.ok(commands.list().some((m) => m.link === 'https://www.twitch.tv/yaaaaaachan'));
+  assert.ok(!commands.remove('https://www.missevan.com/37680929/').error);
+  assert.ok(commands.list().some((m) => m.link === 'https://fm.missevan.com/live/869215180'));
+  assert.ok(!commands.remove('https://fm.missevan.com/live/869215180').error);
+  assert.ok(!commands.list().some((m) => m.source === 'missevan'));
+  const added = await commands.add('https://www.missevan.com/123456/');
+  assert.ok(!added.error, added.error);
+  assert.ok(commands.list().some((m) => m.link === 'https://www.missevan.com/123456/'));
+  const room = await commands.add('https://fm.missevan.com/live/123456');
+  assert.ok(!room.error, room.error);
+  assert.ok(commands.list().some((m) => m.link === 'https://fm.missevan.com/live/123456'));
+  manager.stop();
+});
+
+test('removing a MissEvan live room leaves its profile and disables room discovery', async () => {
+  const store = new WebStore();
+  const manager = new Manager({ store, http: async () => ({ ok: false, status: 404 }) });
+  const commands = createMonitorCommands(manager);
+  assert.ok(!commands.remove('https://fm.missevan.com/live/869215180').error);
+  assert.ok(commands.list().some((m) => m.link === 'https://www.missevan.com/37680929/'));
+  const account = manager.settings.missevan.accounts.find((a) => String(a.missEvanId) === '37680929');
+  assert.equal(account.live, false);
+  manager.stop();
+  const restored = new Manager({ store, http: manager.http });
+  assert.equal(restored.settings.missevan.accounts.find((a) => String(a.missEvanId) === '37680929').live, false);
+});
+
+test('removing the last channel stops scheduled and manual polling for that source', async () => {
+  const manager = new Manager({ store: new WebStore(), http: async () => { throw new Error('unexpected network request'); } });
+  const commands = createMonitorCommands(manager);
+  for (const entry of commands.list().filter((m) => m.source === 'youtube')) {
+    assert.ok(!commands.remove(`${entry.source}:${entry.key}`).error);
+  }
+  assert.equal(manager.settings.youtube.accounts.length, 0);
+  assert.equal(manager.timers.has('youtube'), false);
+  assert.equal((await manager.check('youtube')).skipped, 'no accounts');
+  manager.stop();
+});
 
 test('splitText respects the 4096 cap and prefers clean boundaries', () => {
   const parts = splitText('x'.repeat(LIMIT + 10));
@@ -342,6 +580,51 @@ test('start()/stop() run one loop and never stack', async () => {
   assert.ok(ticks >= 1, 'the loop polled at least once');
 });
 
+test('Telegram restart waits for an old poll and ignores its updates', async () => {
+  const pending = [];
+  const { bot, calls, state } = fake({
+    routes: { getUpdates: () => new Promise((resolve) => pending.push(resolve)) },
+  });
+  await bot.start();
+  const oldLoop = bot.abort;
+  bot.stop();
+  const restart = bot.start();
+  assert.equal(pending.length, 1);
+  pending[0]({ ok: true, status: 200, json: { ok: true, result: [
+    { update_id: 7, message: { text: '/help', chat: { id: 111 }, from: { id: 1 } } },
+  ] } });
+  await oldLoop;
+  await restart;
+  const currentLoop = bot.abort;
+  assert.equal(pending.length, 2);
+  assert.equal(bot.running, true);
+  assert.equal(state.offset, undefined);
+  assert.equal(calls.filter((call) => call.url.endsWith('/sendMessage')).length, 0);
+  bot.stop();
+  pending[1]({ ok: true, status: 200, json: { ok: true, result: [] } });
+  await currentLoop;
+});
+
+test('sync-aware Telegram polling retries a temporary 409 conflict', async () => {
+  let polls = 0;
+  let release;
+  const { bot, calls } = fake({ telegram: { pollTimeout: 25 }, routes: {
+    getUpdates: () => {
+      polls++;
+      if (polls === 1) return { ok: false, status: 409, json: { ok: false, description: '409 Conflict' } };
+      return new Promise((resolve) => { release = resolve; });
+    },
+  } });
+  bot.syncAware = () => true;
+  await bot.start();
+  await new Promise((resolve) => setTimeout(resolve, 3200));
+  assert.equal(polls, 2);
+  assert.equal(calls[0].body.timeout, 5);
+  bot.stop();
+  release({ ok: true, status: 200, json: { ok: true, result: [] } });
+  await bot.abort;
+});
+
 test('start() refuses without a token and respects commands:false', async () => {
   const noTok = fake({ config: { forward: { telegramToken: '', telegramChat: '' }, telegram: {} } });
   assert.match((await noTok.bot.start()).error, /token/);
@@ -534,10 +817,12 @@ test('no image (or a non-image response) degrades to a short text alert', async 
 
 test('live cards carry the event, the person, and the session span', () => {
   const now = Date.now();
-  const running = alertCaption({ kind: 'live_start', source: 'bilibiliLive', accountId: '22725947', emoji: '🚨', name: '小小桃纸哟', title: 'B站开播了！', text: '崩铁3.4主线！！', url: 'https://live.bilibili.com/22725947', startTs: now - 179 * 60000 });
+  const start = new Date(now - 179 * 60000);
+  const running = alertCaption({ kind: 'live_start', source: 'bilibiliLive', accountId: '22725947', emoji: '🚨', name: '小小桃纸哟', title: 'B站开播了！', text: '崩铁3.4主线！！', url: 'https://live.bilibili.com/22725947', startTs: start.getTime() });
   assert.match(running, /直播开播/, running);
   assert.ok(running.includes('<b>小小桃纸哟</b>'), 'person is the headline');
-  assert.match(running, /开播 11月\d+日 \d{2}:\d{2}/, 'start time');
+  const startLabel = `${start.getMonth() + 1}月${start.getDate()}日 ${String(start.getHours()).padStart(2, '0')}:${String(start.getMinutes()).padStart(2, '0')}`;
+  assert.ok(running.includes(`开播 ${startLabel}`), 'start time');
   assert.match(running, /已播 2 小时 59 分/, 'and for how long');
   const ended = alertCaption({ kind: 'live_end', source: 'bilibiliLive', accountId: '1', emoji: '⏹', name: 'やーちゃん', title: 'B站直播结束', url: 'https://live.bilibili.com/1', startTs: now - 140 * 60000, endTs: now - 20 * 60000 });
   assert.match(ended, /已下播/);
@@ -793,6 +1078,131 @@ test('an unavailable live cover is logged but does not block the information car
   assert.ok(logs.some((message) => /cover unavailable/.test(message)));
 });
 
+test('Telegram cards download and reuse Bilibili custom emoji, retaining codes on failure', async () => {
+  const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47]);
+  const requests = [];
+  const logs = [];
+  let rendered;
+  const bot = new TelegramBot({
+    getConfig: () => ({ forward: { telegramToken: 'TOK', telegramChat: '42' } }),
+    renderCard: async (fields) => { rendered = fields; return { buffer: png, type: 'image/png', emojiErrors: ['[broken]: decoding failed'] }; },
+    http: async (url) => {
+      requests.push(url);
+      if (url.includes('/good.png')) return { ok: true, status: 200, body: png, headers: { 'content-type': 'image/png' } };
+      if (url.includes('/bad.png')) return { ok: false, status: 403 };
+      return { ok: true, status: 200, json: { ok: true } };
+    },
+    log: (message) => logs.push(message),
+  });
+  const result = await bot.sendAlert({
+    source: 'bilibiliDynamic', text: 'Hi [smile] [smile] [other] [bad] [blocked]',
+    extra: { emojis: [
+      { text: '[smile]', url: 'https://i0.hdslb.com/bfs/emote/good.png' },
+      { text: '[other]', url: 'https://i0.hdslb.com/bfs/emote/good.png' },
+      { text: '[bad]', url: 'https://i0.hdslb.com/bfs/emote/bad.png' },
+      { text: '[blocked]', url: 'https://example.com/image.png' },
+      { text: '[unused]', url: 'https://i0.hdslb.com/bfs/emote/unused.png' },
+    ] },
+  });
+  assert.equal(result.ok, true);
+  assert.equal(requests.filter((url) => url.endsWith('/good.png')).length, 1);
+  assert.ok(!requests.some((url) => url.includes('unused.png') || url.includes('example.com')));
+  assert.deepEqual(rendered.emojiData.map((item) => item.text), ['[smile]', '[other]']);
+  assert.equal(rendered.emojiData[0].dataUrl, 'data:image/png;base64,iVBORw==');
+  assert.ok(logs.some((message) => message.includes('[bad]')));
+  assert.ok(logs.some((message) => message.includes('[blocked]')));
+  assert.ok(logs.some((message) => message.includes('[broken]')));
+});
+
+test('serialized card draws emoji inline and leaves failed emoji codes as text', async () => {
+  const vm = require('node:vm');
+  const { cardFields, drawCard, renderCardData } = require('../src/core/telegramCard');
+  const draws = [];
+  const texts = [];
+  const context = {
+    measureText: (text) => ({ width: [...text].length * 20 }), fillRect() {},
+    createLinearGradient: () => ({ addColorStop() {} }),
+    beginPath() {}, roundRect() {}, fill() {}, save() {}, restore() {}, arc() {}, clip() {},
+    fillText: (text, x, y) => texts.push({ text, x, y }),
+    drawImage: (image, x, y, w, h) => draws.push({ src: image.src, x, y, w, h }),
+  };
+  class Image {
+    naturalWidth = 40;
+    naturalHeight = 40;
+    set src(value) {
+      this.value = value;
+      if (value) queueMicrotask(() => value === 'bad' ? this.onerror() : this.onload());
+    }
+    get src() { return this.value; }
+  }
+  const data = cardFields({
+    name: 'A', text: 'before[smile]after[smile] [bad]',
+    emojiData: [{ text: '[smile]', dataUrl: 'good' }, { text: '[bad]', dataUrl: 'bad' }],
+  });
+  const result = await vm.runInNewContext(`(() => {
+    const drawCard = ${drawCard.toString()};
+    return (${renderCardData.toString()})(data);
+  })()`, {
+    Image, setTimeout, clearTimeout, document: { createElement: () => ({
+      getContext: () => context, toDataURL: () => 'data:image/png;base64,AA==',
+    }) }, data,
+  });
+  assert.equal(draws.length, 2);
+  assert.ok(draws.every((draw) => draw.src === 'good' && draw.w === 32 && draw.h === 32));
+  assert.ok(texts.some((text) => text.text === 'before' && text.x < draws[0].x));
+  assert.ok(texts.some((text) => text.text === 'after' && text.x > draws[0].x));
+  assert.ok(texts.some((text) => text.text.includes('[bad]')));
+  assert.match(result.emojiErrors[0], /\[bad\].*decoding failed/);
+  draws.length = 0;
+  texts.length = 0;
+  const wrapped = { ...data, body: 'X'.repeat(36) + '[smile]end', emojiData: [{ text: '[smile]', dataUrl: 'good' }] };
+  await vm.runInNewContext(`(() => {
+    const drawCard = ${drawCard.toString()};
+    return (${renderCardData.toString()})(data);
+  })()`, {
+    Image, setTimeout, clearTimeout, document: { createElement: () => ({
+      getContext: () => context, toDataURL: () => 'data:image/png;base64,AA==',
+    }) }, data: wrapped,
+  });
+  assert.equal(draws[0].x, 78, 'an emoji that does not fit starts a new line');
+  assert.ok(draws[0].y > texts.find((text) => text.text === 'X'.repeat(36)).y);
+});
+
+test('web direct Telegram alerts retain Bilibili emoji metadata', async () => {
+  const { createEngine } = require('../src/web/engine');
+  const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47]);
+  const requests = [];
+  const engine = createEngine({ store: new WebStore(), http: async (url) => {
+    requests.push(url);
+    return { ok: true, status: 200, body: png, headers: { 'content-type': 'image/png' } };
+  } });
+  engine.manager.settings.forward = { enabled: false, telegramToken: 'TOK', telegramChat: '42' };
+  engine.manager.settings.telegram = { alerts: true, urgentOnly: false };
+  const url = 'https://i0.hdslb.com/bfs/emote/smile.png';
+  const result = await engine.manager.forwarder.send({ kind: 'post', source: 'bilibiliDynamic', text: '[smile]', extra: { emojis: [{ text: '[smile]', url }] } });
+  assert.ok(requests.includes(url));
+  assert.equal(result.tg.ok, false, 'Node does not provide a canvas');
+  engine.stop();
+});
+
+test('native WebView HTTP returns bytes for raw emoji downloads', async () => {
+  const { nativeHttp } = require('../src/web/engine');
+  const prior = global.window;
+  let request;
+  global.window = { Capacitor: { Plugins: { Http: { request: async (opts) => {
+    request = opts;
+    return { status: 200, data: 'iVBORw==', headers: { 'content-type': 'image/png' } };
+  } } } } };
+  try {
+    const result = await nativeHttp()('https://i0.hdslb.com/bfs/emote/smile.png', { raw: true });
+    assert.equal(request.responseType, 'arraybuffer');
+    assert.deepEqual([...result.body], [0x89, 0x50, 0x4e, 0x47]);
+  } finally {
+    if (prior === undefined) delete global.window;
+    else global.window = prior;
+  }
+});
+
 test('serialized card rendering fits the cover below the body and falls back explicitly on decoding failure', async () => {
   const vm = require('node:vm');
   const { drawCard, renderCardData } = require('../src/core/telegramCard');
@@ -942,6 +1352,66 @@ test('picture cards include post images and distinct avatars, and retain notific
   assert.ok(rendered.coverDataUrl.startsWith('data:image/jpeg;base64,'));
   assert.ok(rendered.avatarDataUrl.startsWith('data:image/jpeg;base64,'));
   assert.equal(seen.length, 3);
+});
+
+test('card footer shows post time without repeating the source and retains live details', () => {
+  const { cardFields, drawCard } = require('../src/core/telegramCard');
+  const { fmtCN } = require('../src/core/timefmt');
+  const ts = Date.now() - 86400000;
+  const input = { kind: 'post', source: 'bilibiliDynamic', name: 'A', text: 'Post', ts };
+  const card = cardFields(input);
+  const drawn = [];
+  const context = {
+    measureText: (s) => ({ width: [...s].length * 20 }), fillRect() {}, fillText: (s, x, y) => drawn.push({ s, x, y }),
+    createLinearGradient: () => ({ addColorStop() {} }), beginPath() {}, roundRect() {}, fill() {}, save() {},
+    restore() {}, arc() {}, clip() {},
+  };
+  const previous = global.document;
+  global.document = { createElement: () => ({ getContext: () => context, toDataURL: () => 'data:image/png;base64,AA==' }) };
+  try {
+    drawCard(card);
+  } finally {
+    if (previous === undefined) delete global.document;
+    else global.document = previous;
+  }
+  assert.equal(drawn.filter((line) => line.s === 'B站动态').length, 1);
+  assert.ok(drawn.some((line) => line.s === `发布时间：${fmtCN(ts)}` && line.y > 168));
+  assert.equal(cardFields({ ...input, extra: { tsApprox: true } }).footer[0], `发布时间：≈${fmtCN(ts)}`);
+  assert.equal(cardFields({ ...input, extra: { timeUnknown: true } }).footer[0], '发布时间：未知');
+  assert.equal(cardFields({ ...input, ts: 0 }).footer[0], '发布时间：未知');
+  const live = cardFields({ kind: 'live_end', source: 'bilibiliLive', name: 'A', accountId: '123',
+    startTs: ts, endTs: ts + 3600000, durationMin: 60 });
+  assert.equal(live.source, 'B站');
+  assert.ok(live.footer.some((line) => line.includes('本场时长')));
+  assert.ok(live.footer.includes('房间 123'));
+  assert.ok(!live.footer.some((line) => line.includes('B站')));
+});
+
+test('web direct alerts and sample alerts preserve post timestamps and uncertainty', async () => {
+  const { createEngine } = require('../src/web/engine');
+  const engine = createEngine({ store: new WebStore(), http: async () => ({ ok: true, json: { ok: true } }) });
+  const original = TelegramBot.prototype.sendAlert;
+  let received;
+  TelegramBot.prototype.sendAlert = async function (fields) { received = fields; return { ok: true }; };
+  try {
+    engine.manager.settings.forward = { enabled: false, telegramToken: 'TOK', telegramChat: '42' };
+    engine.manager.settings.telegram = { alerts: true, urgentOnly: false };
+    const ts = Date.now() - 10000;
+    const item = { kind: 'post', source: 'youtube', accountId: 'x', ts, url: 'https://example.com',
+      images: ['https://example.com/image.jpg'], extra: { timeUnknown: true, tsApprox: true } };
+    await engine.manager.forwarder.send(item);
+    assert.equal(received.ts, ts);
+    assert.equal(received.extra.timeUnknown, true);
+    assert.equal(received.extra.tsApprox, true);
+    engine.manager.items = [item];
+    const sample = engine.manager.sampleAlert();
+    assert.equal(sample.ts, ts);
+    assert.equal(sample.extra.timeUnknown, true);
+    assert.equal(sample.extra.tsApprox, true);
+  } finally {
+    TelegramBot.prototype.sendAlert = original;
+    engine.stop();
+  }
 });
 
 test('live card favors the stream title and retains room and session details', () => {

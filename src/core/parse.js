@@ -157,7 +157,11 @@ function mergeTalent(talents, rec) {
       ...row,
       biliUid: row.biliUid || list[i].biliUid,
       biliRoom: row.biliRoom || list[i].biliRoom,
+      missEvanId: row.missEvanId || list[i].missEvanId,
+      youtubeHandle: row.youtubeHandle || list[i].youtubeHandle,
+      youtubeChannelId: row.youtubeChannelId || list[i].youtubeChannelId,
       twitchHandle: row.twitchHandle || list[i].twitchHandle,
+      qqChannel: row.qqChannel || list[i].qqChannel,
       xHandles: [...new Set([...(list[i].xHandles || []), ...row.xHandles])],
       name: list[i].name && list[i].name !== key ? list[i].name : row.name,
     };
