@@ -119,6 +119,9 @@ const DEFAULTS = {
     port: 8790,
     token: '',
   },
+  phoneSync: {
+    independentForwarding: false,
+  },
   missevan: {
     enabled: true,
     intervalMs: 300000,

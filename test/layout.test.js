@@ -16,6 +16,88 @@ const appjs = R('app.js');
 const html = R('index.html');
 const platformHelpers = appjs.slice(appjs.indexOf('function sourceKeys('), appjs.indexOf('const fmtNum ='));
 
+test('LAN sync independent forwarding toggle saves changes and reports failures', async () => {
+  const source = appjs.slice(appjs.indexOf('function renderLocalSyncGroup()'), appjs.indexOf('function renderBackgroundMonitoringGroup()'));
+  const toggle = { row: {}, i: {} };
+  const detail = {};
+  const state = { role: 'phone', available: true, enabled: true, connected: true, independentForwarding: false };
+  let fail = false;
+  const context = {
+    api: {
+      localSyncStatus: async () => state,
+      localSyncSetIndependentForwarding: async (enabled) => {
+        if (fail) throw new Error('storage failed');
+        state.independentForwarding = enabled;
+      },
+    },
+    el: (_tag, cls) => cls === 'hint' ? detail : { append() {} },
+    input: () => ({}), sw: () => toggle,
+    acc: () => ({ isConnected: true }),
+    setTimeout: () => {}, setStatus: () => {},
+  };
+  vm.runInNewContext(source + '\nrenderLocalSyncGroup();', context);
+  toggle.i.checked = true;
+  await toggle.i.onchange();
+  assert.equal(state.independentForwarding, true);
+  assert.equal(toggle.row.hidden, false);
+  assert.match(detail.textContent, /手机也在监控/);
+  fail = true;
+  toggle.i.checked = false;
+  await toggle.i.onchange();
+  assert.equal(toggle.i.checked, true);
+  assert.match(detail.textContent, /storage failed/);
+});
+
+test('Android background monitoring requires notification permission and reports start failures', async () => {
+  const source = appjs.slice(appjs.indexOf('function renderBackgroundMonitoringGroup()'), appjs.indexOf('\n/**\n * lines -> account overrides'));
+  let running = false;
+  let permission = 'denied';
+  let startError = null;
+  let starts = 0;
+  const toggle = { i: {}, row: {} };
+  const detail = {};
+  const plugin = {
+    status: async () => ({ running }),
+    start: async () => {
+      starts++;
+      if (startError) throw new Error(startError);
+      running = true;
+    },
+    stop: async () => { running = false; },
+  };
+  const context = {
+    window: { Capacitor: { isNativePlatform: () => true, getPlatform: () => 'android', Plugins: { BackgroundMonitoring: plugin } } },
+    api: { notifPermission: async () => permission },
+    sw: () => toggle,
+    el: () => detail,
+    acc: () => ({}),
+  };
+  vm.runInNewContext(source + '\nrenderBackgroundMonitoringGroup();', context);
+  await new Promise((resolve) => setImmediate(resolve));
+  toggle.i.checked = true;
+  await toggle.i.onchange();
+  assert.equal(starts, 0);
+  assert.equal(toggle.i.checked, false);
+  assert.match(detail.textContent, /denied/);
+
+  permission = 'granted';
+  startError = 'service unavailable';
+  toggle.i.checked = true;
+  await toggle.i.onchange();
+  assert.equal(toggle.i.checked, false);
+  assert.match(detail.textContent, /service unavailable/);
+
+  startError = null;
+  toggle.i.checked = true;
+  await toggle.i.onchange();
+  assert.equal(toggle.i.checked, true);
+  assert.equal(running, true);
+  toggle.i.checked = false;
+  await toggle.i.onchange();
+  assert.equal(running, false);
+  assert.equal(toggle.i.checked, false);
+});
+
 test('Telegram link message checkbox reflects and saves both states', () => {
   const start = appjs.indexOf('  const fCheck = (key, label, dflt, hint) =>', appjs.indexOf('function renderForwardGroup()'));
   const end = appjs.indexOf('\n  const tg = [', start);

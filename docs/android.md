@@ -32,9 +32,17 @@ syncs history. It resumes monitoring after disconnection. Read and starred
 states are local; the desktop retains the most recent 500 sync alerts, and a
 gap is reported if the phone misses older ones. A network partition or an
 in-flight check may cause duplicate alerts. Android can suspend the WebView in
-the background, so background monitoring and alert delivery are not guaranteed.
+the background, so background monitoring and alert delivery are not guaranteed,
+even with the optional foreground monitoring mode described below.
 Physical Windows–Android discovery, notification delivery, and failover still
 need verification on real devices.
+
+To also monitor and forward from the phone while connected, enable **电脑在线时手机也监控并转发**
+in the LAN sync settings. Configure the phone's own forwarding or Telegram credentials;
+credentials are not synchronized. Synced desktop alerts are also forwarded by the phone
+if it has not already detected them. Both devices may send the same alert, and monitoring
+uses more battery and network traffic. Telegram command polling remains paused on the
+phone while connected. This option is stored only on the phone and is off by default.
 
 ## 1. What already runs there (verified)
 
@@ -79,7 +87,7 @@ Prerequisites:
 The debug helper prefers the JDK 17 and Android SDK in `.cache` when present,
 and otherwise uses the configured environment. It calls the existing build
 script directly through Node.js. The APK still uses the WebView interface;
-neither the native redesign nor background monitoring is activated.
+the native redesign is not activated.
 
 Release builds require an existing keystore and four local environment
 variables: `YACHAN_KEYSTORE_FILE` (prefer an absolute path),
@@ -128,19 +136,25 @@ With `@capacitor/core`'s `CapacitorHttp` enabled (` Capacitor` config
 `plugins.CapacitorHttp.enabled: true`) every request goes through OkHttp on the
 device — no CORS, and the app works offline-demo mode with `?offline=1`.
 
-**b) Background.** Android kills a suspended WebView's JS; a
-`setInterval` poller stops in thebackground. Two supported designs:
+**b) Background.** In **设置 → ⑯ Android 后台监控**, enable
+**屏幕关闭时继续监控** for the current app session. Allow app notifications
+and leave the persistent monitoring notification enabled. A foreground service
+and partial CPU wake lock help the existing WebView continue polling while the
+screen is off, at the cost of increased battery use. Disable the switch to
+release the wake lock. The service stops when the activity is destroyed or the
+app is removed from recent tasks; enable it again after reopening the app.
 
-* **Foreground mode (simple, done):** the app polls while open. Perfect as a
-  viewer + manual "立即检查".
-* **Reliable 开播 alerts (recommended):** keep the desktop machine (or a
+This is best-effort, not a service-owned monitoring engine: Android or the device
+manufacturer can still throttle or destroy the WebView or restrict networking.
+It does not survive force-stop or reboot, and timely polling and notifications
+are not guaranteed. Verify screen-off behavior on the actual device.
+
+For more reliable 开播 alerts, keep the desktop machine (or a
   headless box / NAS) polling with the same engine —
   `npm run headless` — and let the phone receive the alerts via ntfy, Telegram,
   Pushover or your own webhook. This path is already built and was verified
   against real ntfy.sh, including CJK/emoji titles, `priority=4` and
-  tap-through links. If you want true device-side background polling, add a tiny
-  Kotlin foreground service plus `@capacitor-community/keep-awake` (a service you
-  must declare in the manifest).
+  tap-through links.
 
 **Notifications:** `npm i @capacitor/local-notifications`; `createEngine` posts
 through the plugin automatically when `window.Capacitor.Plugins.LocalNotifications`

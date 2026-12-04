@@ -100,6 +100,7 @@ function createEngine({ onNotify, http, store } = {}) {
   const forwarder = new Forwarder({ getSettings: () => manager.getSettings(), http: httpFn, log: (m) => manager.log(m), renderCard: renderWebCard });
   const manager = new Manager({ store: st, http: httpFn, forwarder, onEvent });
   let phoneSync = null;
+  let phoneConnected = false;
   let engineStarted = false;
   const monitors = require('../core/monitorCommands').createMonitorCommands(manager, () => emit('settings:changed'));
 
@@ -208,7 +209,7 @@ function createEngine({ onNotify, http, store } = {}) {
     const t = manager.settings.telegram || {};
     const hasToken = !!(manager.settings.forward && String(manager.settings.forward.telegramToken || '').trim());
     try {
-      if (!hasToken || t.commands === false || manager.syncSuspended) {
+      if (!hasToken || t.commands === false || manager.syncSuspended || phoneConnected) {
         if (tgBot.running) tgBot.stop();
         return;
       }
@@ -230,29 +231,47 @@ function createEngine({ onNotify, http, store } = {}) {
       manager,
       transport: localTransport(),
       connected: () => {
-        if (engineStarted && !manager.syncSuspended) {
-          tgBot.stop();
-          manager.setSyncSuspended(true);
-        }
+        phoneConnected = true;
+        tgBot.stop();
+        updatePhoneMonitoring();
       },
       disconnected: () => {
-        if (engineStarted && manager.syncSuspended) {
-          manager.setSyncSuspended(false);
-          startTelegram();
-        }
+        phoneConnected = false;
+        updatePhoneMonitoring();
+        if (engineStarted) startTelegram();
       },
       alert: async (item) => {
+        if (manager.settings.phoneSync.independentForwarding === true &&
+            !(manager.state.localSyncForwarded || {})[item.id]) {
+          const forwarded = { ...(manager.state.localSyncForwarded || {}), [item.id]: Date.now() };
+          const keys = Object.keys(forwarded);
+          for (const key of keys.slice(0, Math.max(0, keys.length - 1000))) delete forwarded[key];
+          manager.store.replaceState({ ...manager.state, localSyncForwarded: forwarded });
+          manager.state.localSyncForwarded = forwarded;
+          manager.mirror([item]);
+        }
         await deliver(item, true);
         emit('feed:new', { item, notify: true, urgent: String(item.kind || '').startsWith('live') });
       },
-      changed: () => emit('settings:changed'),
+      changed: () => {
+        updatePhoneMonitoring();
+        emit('settings:changed');
+      },
       log: (message, level) => manager.log(message, level),
     });
+  }
+
+  function updatePhoneMonitoring() {
+    if (!engineStarted) return;
+    const independent = manager.settings.phoneSync.independentForwarding === true;
+    const paired = manager.settings.localSync?.paired;
+    manager.setSyncSuspended(phoneConnected && (!independent || !paired));
   }
 
   function localSyncStatus() {
     const config = manager.settings.localSync || {};
     return { role: 'phone', available: !!localTransport(), enabled: !!config.enabled,
+      independentForwarding: manager.settings.phoneSync.independentForwarding === true,
       ...(phoneSync ? phoneSync.status : { connected: false, error: '', lastSync: 0 }) };
   }
 
@@ -383,7 +402,7 @@ function createEngine({ onNotify, http, store } = {}) {
       manager.saveSettings({ forward: { telegramChat: id } });
       return { ok: true, chatId: id };
     },
-    tgStart: async () => manager.syncSuspended ? { ok: false, error: '桌面端正在运行，手机机器人已暂停' } : tgBot.start(),
+    tgStart: async () => (manager.syncSuspended || phoneConnected) ? { ok: false, error: '桌面端正在运行，手机机器人已暂停' } : tgBot.start(),
     tgStop: async () => tgBot.stop(),
     tgMute: async (minutes) => {
       mutedUntil = Number(minutes) > 0 ? Date.now() + Number(minutes) * 60000 : 0;
@@ -433,6 +452,12 @@ function createEngine({ onNotify, http, store } = {}) {
     forwardStats: () => ({ enabled: forwarder.enabled, provider: manager.settings.forward.provider, ...forwarder.stats }),
     mobileStatus: async () => ({ running: false, enabled: false, error: '手机页面由桌面端提供' }),
     localSyncStatus: async () => localSyncStatus(),
+    async localSyncSetIndependentForwarding(enabled) {
+      if (typeof enabled !== 'boolean') throw new Error('Invalid independent forwarding setting');
+      manager.saveSettings({ phoneSync: { independentForwarding: enabled } });
+      updatePhoneMonitoring();
+      return localSyncStatus();
+    },
     async localSyncNow() {
       if (!phoneSync) throw new Error('Phone is not paired');
       await phoneSync.runOnce();
@@ -444,9 +469,11 @@ function createEngine({ onNotify, http, store } = {}) {
       const state = { ...manager.state };
       delete state.localSyncCursor;
       delete state.localSyncNotified;
+      delete state.localSyncForwarded;
       manager.store.replaceState(state);
       delete manager.state.localSyncCursor;
       delete manager.state.localSyncNotified;
+      delete manager.state.localSyncForwarded;
       manager.configureLocalSync('phone', String(code || '').trim(), newPairingCode());
       phoneSync = makePhoneSync();
       await phoneSync.start();
@@ -456,6 +483,7 @@ function createEngine({ onNotify, http, store } = {}) {
       manager.disableLocalSync();
       if (phoneSync) phoneSync.stop();
       phoneSync = null;
+      phoneConnected = false;
       if (engineStarted && manager.syncSuspended) manager.setSyncSuspended(false);
       startTelegram();
       return localSyncStatus();
@@ -495,6 +523,7 @@ function createEngine({ onNotify, http, store } = {}) {
     stop() {
       engineStarted = false;
       if (phoneSync) phoneSync.stop();
+      phoneConnected = false;
       if (manager.settings.localSync?.enabled) tgBot.stop();
       manager.stop();
     },

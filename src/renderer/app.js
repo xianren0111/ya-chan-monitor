@@ -1933,19 +1933,24 @@ function renderLocalSyncGroup() {
   const code = input('text', '', { placeholder: '输入电脑显示的配对码', autocomplete: 'off' });
   const action = el('button', 'btn', '启用');
   const stop = el('button', 'btn ghost', '停止同步');
+  const independent = sw('电脑在线时手机也监控并转发', false,
+    '手机使用本机配置的转发或 Telegram；两台设备可能发送重复推送，耗电和网络请求也会增加。手机的 Telegram 指令轮询仍会暂停。');
+  independent.row.hidden = true;
   controls.append(code, action, stop);
-  box.append(detail, controls, el('div', 'hint', '同一局域网：首次配对以电脑名单为准；断开后手机恢复监控，网络中断时可能出现重复提醒。凭据不会同步。'));
+  box.append(detail, controls, independent.row, el('div', 'hint', '同一局域网：首次配对以电脑名单为准；断开后手机恢复监控，网络中断时可能出现重复提醒。凭据不会同步。'));
   const panel = acc('⑮ 局域网同步', false, [box]);
   if (!api.localSyncStatus) {
     detail.textContent = '此运行环境不支持局域网同步。';
     controls.hidden = true;
     return panel;
   }
-  async function update() {
+  async function update(schedule = true) {
     try {
       const state = await api.localSyncStatus();
       if (!panel.isConnected) return;
       const desktop = state.role === 'desktop';
+      independent.row.hidden = desktop || !state.available || !api.localSyncSetIndependentForwarding;
+      independent.i.checked = !!state.independentForwarding;
       code.hidden = desktop || state.enabled;
       action.hidden = desktop && !!state.enabled && state.running;
       stop.hidden = !state.enabled;
@@ -1953,13 +1958,27 @@ function renderLocalSyncGroup() {
       action.textContent = desktop ? (state.enabled ? '重试启动' : '在电脑启用同步') : (state.enabled ? '立即同步' : '配对电脑');
       const message = desktop
         ? (state.enabled ? (state.running ? `电脑同步已启用。配对码：${state.code}` : '电脑同步未启动') : '尚未启用。')
-        : (!state.available ? '仅 Android 应用支持配对。' : !state.enabled ? '尚未配对。' : state.connected ? '已连接电脑；手机监控已暂停。' : '电脑未连接；手机监控运行中。');
+        : (!state.available ? '仅 Android 应用支持配对。' : !state.enabled ? '尚未配对。' : state.connected ? (state.independentForwarding ? '已连接电脑；手机也在监控并转发。' : '已连接电脑；手机监控已暂停。') : '电脑未连接；手机监控运行中。');
       detail.textContent = message + (state.error ? ` ${state.error}` : '') + (state.warning ? ` ${state.warning}` : '');
     } catch (error) {
       if (panel.isConnected) detail.textContent = `读取同步状态失败：${error.message}`;
     }
-    if (panel.isConnected) setTimeout(update, 5000);
+    if (schedule && panel.isConnected) setTimeout(update, 5000);
   }
+  independent.i.onchange = async () => {
+    const enabled = independent.i.checked;
+    independent.i.disabled = true;
+    try {
+      await api.localSyncSetIndependentForwarding(enabled);
+      setStatus('手机转发设置已保存');
+      await update(false);
+    } catch (error) {
+      independent.i.checked = !enabled;
+      detail.textContent = `保存手机转发设置失败：${error.message}`;
+    } finally {
+      independent.i.disabled = false;
+    }
+  };
   action.onclick = async () => {
     action.disabled = true;
     try {
@@ -1988,6 +2007,47 @@ function renderLocalSyncGroup() {
     }
   };
   setTimeout(update, 0);
+  return panel;
+}
+
+function renderBackgroundMonitoringGroup() {
+  const capacitor = window.Capacitor;
+  if (!capacitor || !capacitor.isNativePlatform() || capacitor.getPlatform() !== 'android') return null;
+  const toggle = sw('屏幕关闭时继续监控', false,
+    '开启后显示常驻通知并保持 CPU 唤醒，耗电增加。仅在本次应用运行期间有效；系统仍可能暂停或销毁 WebView，提醒可能延迟或中断。');
+  const detail = el('div', 'hint', '正在读取后台监控状态…');
+  const panel = acc('⑯ Android 后台监控', false, [toggle.row, detail]);
+  const plugin = capacitor.Plugins.BackgroundMonitoring;
+  toggle.i.disabled = true;
+  async function update() {
+    try {
+      const state = await plugin.status();
+      toggle.i.checked = state.running;
+      detail.textContent = state.running ? '后台监控已启用；请勿强行停止应用。' : '后台监控未启用。';
+      toggle.i.disabled = false;
+    } catch (error) {
+      detail.textContent = `读取后台监控状态失败：${error.message}`;
+    }
+  }
+  toggle.i.onchange = async () => {
+    const enabled = toggle.i.checked;
+    toggle.i.disabled = true;
+    try {
+      if (enabled) {
+        const permission = await api.notifPermission();
+        if (permission !== 'granted') throw new Error('请先允许应用通知（' + permission + '）');
+        await plugin.start();
+      } else {
+        await plugin.stop();
+      }
+      await update();
+    } catch (error) {
+      toggle.i.checked = !enabled;
+      toggle.i.disabled = false;
+      detail.textContent = `后台监控操作失败：${error.message}`;
+    }
+  };
+  update();
   return panel;
 }
 
@@ -2674,7 +2734,8 @@ function renderSettings() {
     renderIntegrityGroup(),
     renderTelegramGroup(),
     renderNetworkGroup(),
-    renderLocalSyncGroup()
+    renderLocalSyncGroup(),
+    ...[renderBackgroundMonitoringGroup()].filter(Boolean)
   );
 }
 async function saveGeneral(patch) {
