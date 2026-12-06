@@ -81,6 +81,32 @@ class CardTests(unittest.TestCase):
         self.assertIn(code, post.emojis)
         self.assertEqual(post.warnings, [])
 
+        with patch.object(card, "paint_text", wraps=card.paint_text) as paint:
+            image = card.render_card(post)
+        painted = [(call.args[1], call.args[2]) for call in paint.call_args_list]
+        self.assertIn(((card.PADDING, 168), "Repost comment"), painted)
+        self.assertIn(((card.PADDING + 18, 240), post.repost_label), painted)
+        self.assertIn(((card.PADDING + 18, 278), f"Original body {code}"), painted)
+        self.assertEqual(image.getpixel((card.PADDING + 8, 240)), (247, 245, 247))
+        post.text = f"Edited comment\n\n{post.repost_label}\nEdited original"
+        card.render_card(post)
+        post.text = "Edited comment without the original label"
+        with self.assertRaisesRegex(ValueError, "Keep the original repost label"):
+            card.render_card(post)
+
+    def test_repost_frame_wraps_and_truncates_long_original(self):
+        label = "【转发原文】"
+        post = card.Post("https://t.bilibili.com/12345", "B站动态", "转发动态", "Author",
+                         text=label + "\n" + ("Original text " * 1000), repost_label=label)
+        with patch.object(card, "paint_text", wraps=card.paint_text) as paint:
+            card.render_card(post)
+        original_lines = [call.args[2] for call in paint.call_args_list if call.args[1][0] == card.PADDING + 18]
+        self.assertEqual(original_lines[0], label)
+        self.assertEqual(original_lines[-1], "… 内容过长，请查看原文")
+        self.assertLessEqual(len(original_lines), card.MAX_LINES)
+        self.assertTrue(all(card.text_width(line, card.card_font(26)) <= card.WIDTH - card.PADDING * 2 - 36
+                            for line in original_lines))
+
     def test_bilibili_repost_is_labeled_even_when_original_is_unavailable(self):
         raw = {"code": 0, "data": {"item": {"id_str": "12345", "type": "DYNAMIC_TYPE_FORWARD", "modules": {
             "module_author": {"name": "Reposter"}, "module_dynamic": {"desc": {"text": "Repost comment"}},
@@ -90,6 +116,69 @@ class CardTests(unittest.TestCase):
         self.assertEqual(post.event, "转发动态")
         self.assertEqual(post.text, "Repost comment")
         self.assertEqual(post.warnings, ["Reposted original content is unavailable."])
+
+    def test_repost_original_image_is_inside_frame_and_comment_cover_stays_outside(self):
+        raw = {"code": 0, "data": {"item": {"id_str": "12345", "type": "DYNAMIC_TYPE_FORWARD", "modules": {
+            "module_author": {"name": "Reposter"}, "module_dynamic": {"desc": {"text": "Comment"}, "major": {
+                "draw": {"items": [{"src": "https://images.test/comment.png"}]},
+            }},
+        }, "orig": {"modules": {
+            "module_author": {"name": "Original"},
+            "module_dynamic": {"major": {"opus": {"summary": {"text": "Original text"},
+                                                   "pics": [{"url": "https://images.test/original.png"}]}}},
+        }}}}}
+        def image(_opener, url, *_args, **_kwargs):
+            return Image.new("RGB", (200, 100), "red" if "original" in url else "blue") if url else None
+        with patch.object(card, "get_json", return_value=raw), patch.object(card, "image_from_url", side_effect=image):
+            post = card.fetch_post("https://t.bilibili.com/12345")
+        self.assertEqual(post.repost_cover.getpixel((0, 0)), (255, 0, 0))
+        self.assertEqual(post.cover.getpixel((0, 0)), (0, 0, 255))
+        rendered = card.render_card(post)
+        red_y, blue_y = 0, 0
+        for y in range(rendered.height):
+            pixel = rendered.getpixel((450, y))
+            if pixel == (255, 0, 0):
+                red_y = y
+            if pixel == (0, 0, 255) and not blue_y:
+                blue_y = y
+        self.assertGreater(red_y, 0)
+        self.assertGreater(blue_y, red_y)
+        self.assertEqual(rendered.getpixel((card.PADDING + 8, red_y)), (247, 245, 247))
+        self.assertEqual(rendered.getpixel((card.PADDING + 8, blue_y)), (255, 255, 255))
+
+    def test_repost_without_original_text_still_renders_image_and_reports_download_failures(self):
+        raw = {"code": 0, "data": {"item": {"id_str": "12345", "type": "DYNAMIC_TYPE_FORWARD", "modules": {
+            "module_author": {"name": "Reposter"}, "module_dynamic": {"desc": {"text": "Comment"}},
+        }, "orig": {"modules": {"module_author": {"name": "Original"}, "module_dynamic": {
+            "major": {"draw": {"items": [{"src": "https://images.test/original.png"}]}}
+        }}}}}}
+        encoded = io.BytesIO()
+        Image.new("RGB", (8, 8), "red").save(encoded, "PNG")
+        with patch.object(card, "get_json", return_value=raw), \
+                patch.object(card, "read_url", return_value=encoded.getvalue()):
+            post = card.fetch_post("https://t.bilibili.com/12345")
+        self.assertIn(post.repost_label, post.text)
+        self.assertEqual(post.repost_cover.size, (8, 8))
+        self.assertIsNotNone(card.render_card(post))
+        with patch.object(card, "get_json", return_value=raw), \
+                patch.object(card, "read_url", side_effect=RuntimeError("Image blocked")):
+            post = card.fetch_post("https://t.bilibili.com/12345")
+        self.assertIsNone(post.repost_cover)
+        self.assertTrue(any("Image blocked" in warning for warning in post.warnings))
+        self.assertIsNotNone(card.render_card(post))
+
+    def test_repost_video_uses_original_video_cover_and_title(self):
+        raw = {"code": 0, "data": {"item": {"id_str": "12345", "type": "DYNAMIC_TYPE_FORWARD", "modules": {
+            "module_author": {"name": "Reposter"}, "module_dynamic": {"desc": {"text": "Comment"}},
+        }, "orig": {"modules": {"module_author": {"name": "Original"}, "module_dynamic": {
+            "major": {"archive": {"title": "Original video", "cover": "https://images.test/video.jpg"}}
+        }}}}}}
+        with patch.object(card, "get_json", return_value=raw), \
+                patch.object(card, "image_from_url", return_value=Image.new("RGB", (8, 8))) as image:
+            post = card.fetch_post("https://t.bilibili.com/12345")
+        self.assertIn("Original video", post.text)
+        self.assertEqual(post.repost_cover.size, (8, 8))
+        self.assertTrue(any(call.args[1] == "https://images.test/video.jpg" for call in image.call_args_list))
 
     def test_bilibili_http_gif_picture_is_fetched_over_https(self):
         raw = {"code": 0, "data": {"item": {"id_str": "12345", "modules": {

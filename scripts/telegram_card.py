@@ -58,6 +58,8 @@ class Post:
     start_approx: bool = False
     end_approx: bool = False
     timing_note: str = ""
+    repost_label: str = ""
+    repost_cover: Image.Image | None = None
 
     @property
     def footer(self) -> list[str]:
@@ -241,6 +243,14 @@ def bilibili_data(opener: urllib.request.OpenerDirector, url: str, referer: str)
     return response["data"]
 
 
+def bilibili_dynamic_cover(major: dict) -> str:
+    opus, draw, archive = major.get("opus") or {}, major.get("draw") or {}, major.get("archive") or {}
+    pictures = opus.get("pics") or (opus.get("summary") or {}).get("pics") or draw.get("items") or draw.get("pics") or []
+    if pictures:
+        return pictures[0].get("url") or pictures[0].get("src") or pictures[0].get("img_url") or ""
+    return archive.get("cover") or archive.get("pic") or (major.get("live") or {}).get("cover") or ""
+
+
 def bilibili_video_data(opener: urllib.request.OpenerDirector, api_url: str, url: str) -> tuple[dict, list[str]]:
     try:
         return bilibili_data(opener, api_url, url), []
@@ -331,7 +341,7 @@ def twitch_post(opener: urllib.request.OpenerDirector, kind: str, identifier: st
 def fetch_post(value: str, cookie_file: str = "") -> Post:
     kind, post_id, url = post_target(value)
     opener = opener_for(cookie_file)
-    cover_url = avatar_url = ""
+    cover_url = avatar_url = repost_cover_url = ""
     emoji_urls: dict[str, str] = {}
     if kind.startswith("twitch_"):
         return twitch_post(opener, kind, post_id, url)
@@ -380,25 +390,28 @@ def fetch_post(value: str, cookie_file: str = "") -> Post:
             emoji_nodes = [*(desc.get("rich_text_nodes") or []), *(summary.get("rich_text_nodes") or [])]
             text = desc.get("text") or summary.get("text") or summary.get("content") or ""
             title = opus.get("title") or archive.get("title") or ""
-            pictures = opus.get("pics") or (major.get("draw") or {}).get("items") or []
             repost = bool(item.get("orig")) or item.get("type") == "DYNAMIC_TYPE_FORWARD"
             post = Post(url, "B站动态", "转发动态" if repost else "新动态", author.get("name", ""), title, text,
                         published_time(author.get("pub_ts")))
-            cover_url = (pictures[0].get("url") or pictures[0].get("src") or "") if pictures else archive.get("cover", "")
+            cover_url = bilibili_dynamic_cover(major)
             avatar_url = author.get("face", "")
             if item.get("orig"):
                 original = item["orig"].get("modules", {})
                 original_author = (original.get("module_author") or {}).get("name", "")
                 original_dynamic = original.get("module_dynamic") or {}
-                original_opus = (original_dynamic.get("major") or {}).get("opus") or {}
+                original_major = original_dynamic.get("major") or {}
+                original_opus = original_major.get("opus") or {}
+                repost_cover_url = bilibili_dynamic_cover(original_major)
                 emoji_nodes.extend((original_dynamic.get("desc") or {}).get("rich_text_nodes") or [])
                 emoji_nodes.extend((original_opus.get("summary") or {}).get("rich_text_nodes") or [])
                 original_text = (original_dynamic.get("desc") or {}).get("text") or (
                     original_opus.get("summary") or {}
-                ).get("text") or original_opus.get("title") or ""
-                if original_text:
+                ).get("text") or original_opus.get("title") or (original_major.get("archive") or {}).get("title") or ""
+                if original_text or repost_cover_url:
                     label = f"【转发自：{original_author}】" if original_author else "【转发原文】"
-                    post.text = "\n\n".join(part for part in (post.text, f"{label}\n{original_text}") if part)
+                    post.repost_label = label
+                    original_body = "\n".join(part for part in (label, original_text) if part)
+                    post.text = "\n\n".join(part for part in (post.text, original_body) if part)
             elif repost:
                 post.warnings.append("Reposted original content is unavailable.")
             for node in emoji_nodes:
@@ -451,6 +464,7 @@ def fetch_post(value: str, cookie_file: str = "") -> Post:
         raise ValueError("The requested post has no author or readable content.")
     post.cover = image_from_url(opener, cover_url, post, "Cover")
     post.avatar = image_from_url(opener, avatar_url, post, "Avatar")
+    post.repost_cover = image_from_url(opener, repost_cover_url, post, "Repost image")
     for code, icon_url in emoji_urls.items():
         icon = image_from_url(opener, icon_url, post, f"Emoji {code}", transparent=True)
         if icon is not None:
@@ -581,21 +595,22 @@ def paint_text(image: Image.Image, position: tuple[int, int], text: str, font: I
         x += run_width(part, selected)
 
 
-def wrap_body(text: str, font: ImageFont.FreeTypeFont, emojis: dict[str, Image.Image] | None = None) -> list[str]:
+def wrap_body(text: str, font: ImageFont.FreeTypeFont, emojis: dict[str, Image.Image] | None = None,
+              width: int = WIDTH - PADDING * 2, max_lines: int = MAX_LINES) -> list[str]:
     lines = []
     for paragraph in text.split("\n"):
         line = ""
         for part, selected in text_runs(paragraph, font, emojis):
             for token in ([part] if isinstance(selected, Image.Image) else part):
-                if line and text_width(line + token, font, emojis) > WIDTH - PADDING * 2:
+                if line and text_width(line + token, font, emojis) > width:
                     lines.append(line)
                     line = ""
-                    if len(lines) >= MAX_LINES:
-                        return lines[:MAX_LINES - 1] + ["… 内容过长，请查看原文"]
+                    if len(lines) >= max_lines:
+                        return lines[:max_lines - 1] + ["… 内容过长，请查看原文"]
                 line += token
         lines.append(line)
-        if len(lines) > MAX_LINES:
-            return lines[:MAX_LINES - 1] + ["… 内容过长，请查看原文"]
+        if len(lines) > max_lines:
+            return lines[:max_lines - 1] + ["… 内容过长，请查看原文"]
     return lines
 
 
@@ -606,9 +621,24 @@ def render_card(post: Post) -> Image.Image:
     body = post.text if post.title and post.title in post.text else "\n\n".join(
         part for part in (post.title, post.text) if part
     )
-    lines = wrap_body(body or "（无文字内容）", font, post.emojis)
+    original_lines = []
+    if post.repost_label:
+        marker = re.search(rf"(?m)^{re.escape(post.repost_label)}$", body)
+        if marker is None:
+            raise ValueError("Keep the original repost label in Content so the quoted text can be identified.")
+        comment = body[:marker.start()].rstrip()
+        lines = wrap_body(comment, font, post.emojis, max_lines=MAX_LINES - 1) if comment else []
+        original_lines = wrap_body(body[marker.start():], font, post.emojis,
+                                   width=WIDTH - PADDING * 2 - 36, max_lines=MAX_LINES - len(lines))
+    else:
+        lines = wrap_body(body or "（无文字内容）", font, post.emojis)
     cover = ImageOps.contain(post.cover, (WIDTH - PADDING * 2, 600)) if post.cover else None
-    image_top = 168 + len(lines) * 38 + 24
+    repost_cover = ImageOps.contain(post.repost_cover, (WIDTH - PADDING * 2 - 36, 600)) if post.repost_cover else None
+    box_top = 168 + len(lines) * 38 + (16 if lines and original_lines else 0)
+    box_height = len(original_lines) * 38 + 36 if original_lines else 0
+    if repost_cover and original_lines:
+        box_height += repost_cover.height + 16
+    image_top = box_top + box_height + 24
     footer_top = image_top + (cover.height + 24 if cover else 0)
     footer_font = card_font(21)
     footer = [line for detail in post.footer for line in wrap_body(detail, footer_font)]
@@ -637,6 +667,15 @@ def render_card(post: Post) -> Image.Image:
     draw.text((left + 17, 89), post.event, font=badge_font, fill="#c54e78" if repost else "#686875")
     for index, line in enumerate(lines):
         paint_text(image, (PADDING, 168 + index * 38), line, font, "#263247", post.emojis)
+    if original_lines:
+        draw.rounded_rectangle((PADDING, box_top, WIDTH - PADDING, box_top + box_height),
+                               16, fill="#f7f5f7", outline="#e5dce2", width=2)
+        for index, line in enumerate(original_lines):
+            paint_text(image, (PADDING + 18, box_top + 18 + index * 38), line, font, "#263247", post.emojis)
+        if repost_cover:
+            mask = Image.new("L", repost_cover.size)
+            ImageDraw.Draw(mask).rounded_rectangle((0, 0, repost_cover.width - 1, repost_cover.height - 1), 16, fill=255)
+            image.paste(repost_cover, ((WIDTH - repost_cover.width) // 2, box_top + 18 + len(original_lines) * 38 + 16), mask)
     if cover:
         mask = Image.new("L", cover.size)
         ImageDraw.Draw(mask).rounded_rectangle((0, 0, cover.width - 1, cover.height - 1), 22, fill=255)
