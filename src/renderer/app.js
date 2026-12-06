@@ -2010,20 +2010,51 @@ function renderLocalSyncGroup() {
   return panel;
 }
 
-function renderBackgroundMonitoringGroup() {
+const BACKGROUND_MONITORING_KEY = 'yachan:backgroundMonitoringEnabled';
+let backgroundMonitoringError = '';
+let backgroundMonitoringRestore = null;
+
+function androidBackgroundPlugin() {
   const capacitor = window.Capacitor;
   if (!capacitor || !capacitor.isNativePlatform() || capacitor.getPlatform() !== 'android') return null;
+  return capacitor.Plugins.BackgroundMonitoring;
+}
+
+function restoreBackgroundMonitoring() {
+  const plugin = androidBackgroundPlugin();
+  if (!plugin) return Promise.resolve();
+  if (backgroundMonitoringRestore) return backgroundMonitoringRestore;
+  backgroundMonitoringRestore = (async () => {
+    try {
+      if (window.localStorage.getItem(BACKGROUND_MONITORING_KEY) !== 'true') return;
+      const state = await plugin.status();
+      if (!state.running) await plugin.start();
+      backgroundMonitoringError = '';
+    } catch (error) {
+      backgroundMonitoringError = `恢复后台监控失败：${error.message}`;
+      console.error(backgroundMonitoringError);
+      setStatus(backgroundMonitoringError);
+    }
+  })().finally(() => { backgroundMonitoringRestore = null; });
+  return backgroundMonitoringRestore;
+}
+
+function renderBackgroundMonitoringGroup() {
+  const plugin = androidBackgroundPlugin();
+  if (!plugin) return null;
   const toggle = sw('屏幕关闭时继续监控', false,
-    '开启后显示常驻通知并保持 CPU 唤醒，耗电增加。仅在本次应用运行期间有效；系统仍可能暂停或销毁 WebView，提醒可能延迟或中断。');
+    '开启后显示常驻通知并保持 CPU 唤醒，耗电增加。重新打开应用时自动恢复；系统仍可能暂停或销毁 WebView，提醒可能延迟或中断。');
   const detail = el('div', 'hint', '正在读取后台监控状态…');
   const panel = acc('⑯ Android 后台监控', false, [toggle.row, detail]);
-  const plugin = capacitor.Plugins.BackgroundMonitoring;
   toggle.i.disabled = true;
   async function update() {
     try {
+      if (backgroundMonitoringRestore) await backgroundMonitoringRestore;
       const state = await plugin.status();
-      toggle.i.checked = state.running;
-      detail.textContent = state.running ? '后台监控已启用；请勿强行停止应用。' : '后台监控未启用。';
+      const enabled = window.localStorage.getItem(BACKGROUND_MONITORING_KEY) === 'true';
+      toggle.i.checked = enabled;
+      detail.textContent = backgroundMonitoringError || (state.running ? '后台监控已启用；请勿强行停止应用。'
+        : enabled ? '后台监控已设置，但当前未运行；重新打开应用可尝试恢复。' : '后台监控未启用。');
       toggle.i.disabled = false;
     } catch (error) {
       detail.textContent = `读取后台监控状态失败：${error.message}`;
@@ -2037,9 +2068,18 @@ function renderBackgroundMonitoringGroup() {
         const permission = await api.notifPermission();
         if (permission !== 'granted') throw new Error('请先允许应用通知（' + permission + '）');
         await plugin.start();
+        try {
+          window.localStorage.setItem(BACKGROUND_MONITORING_KEY, 'true');
+        } catch (error) {
+          try { await plugin.stop(); }
+          catch (stopError) { throw new Error(`${error.message}；停止后台服务失败：${stopError.message}`); }
+          throw error;
+        }
       } else {
         await plugin.stop();
+        window.localStorage.setItem(BACKGROUND_MONITORING_KEY, 'false');
       }
+      backgroundMonitoringError = '';
       await update();
     } catch (error) {
       toggle.i.checked = !enabled;
@@ -3093,11 +3133,15 @@ window.__ywProbe = () => ({
     return;
   }
   bind();
+  await restoreBackgroundMonitoring();
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') restoreBackgroundMonitoring();
+  });
   try {
     await refreshAll();
   } catch (e) {
     window.__ywError = `boot: ${e.message} @ ${((e.stack || '').split('\n')[1] || '').trim()}`;
     setStatus('界面初始化失败：' + e.message);
   }
-  setStatus('监视运行中');
+  setStatus(backgroundMonitoringError || '监视运行中');
 })();

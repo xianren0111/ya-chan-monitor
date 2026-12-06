@@ -1,0 +1,24 @@
+:root { font-family: "Segoe UI", "Microsoft YaHei", sans-serif; color: #263247; background: #fff8f1; }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 24px; }
+h1 { margin: 0; font-size: 26px; }
+header p, .hint { color: #696975; }
+main { display: grid; grid-template-columns: minmax(320px, 440px) minmax(300px, 1fr); gap: 24px; }
+.editor, .preview { background: white; border: 1px solid #ecdde1; border-radius: 18px; padding: 20px; }
+label { display: block; margin: 14px 0 6px; font-weight: 600; }
+input, textarea { display: block; width: 100%; padding: 10px; border: 1px solid #cec9d0; border-radius: 8px; font: inherit; }
+textarea { resize: vertical; }
+button { padding: 10px 14px; border: 1px solid #d998ad; border-radius: 8px; background: #fff0f5; color: #8a3454; cursor: pointer; font: inherit; }
+button:disabled { opacity: .5; cursor: default; }
+form > button, fieldset > button { margin-top: 12px; }
+fieldset { border: 0; padding: 0; margin: 0; }
+.hint { font-size: 13px; line-height: 1.5; }
+.logins, #exports { display: flex; flex-wrap: wrap; gap: 8px; }
+.logins span { width: 100%; font-size: 13px; }
+.logins button { padding: 6px 9px; font-size: 13px; }
+#status { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+#status.error { color: #b32844; }
+.preview { align-self: start; min-height: 240px; text-align: center; }
+#preview { max-width: 100%; height: auto; }
+#caption { white-space: pre-wrap; overflow-wrap: anywhere; text-align: left; font: inherit; }
+@media (max-width: 850px) { main { grid-template-columns: 1fr; } }

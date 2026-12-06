@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; connect-src 'none'">
+  <title>Telegram Card Studio</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header><h1>Telegram Card Studio</h1><p>Turn a post link into a shareable card. No monitor or bot token needed.</p></header>
+  <main>
+    <section class="editor">
+      <form id="fetch-form">
+        <label for="url">Post URL</label>
+        <input id="url" type="url" required placeholder="https://t.bilibili.com/…">
+        <button id="fetch" type="submit">Fetch post</button>
+      </form>
+      <p class="hint">Bilibili dynamic/opus posts and videos · X posts · YouTube videos. Expand short links first.</p>
+      <div class="logins"><span>Private or login-required content:</span><button data-login="bilibili">Sign in to Bilibili</button><button data-login="x">Sign in to X</button><button data-login="youtube">Sign in to YouTube</button></div>
+      <form id="edit-form">
+        <fieldset id="fields" disabled>
+          <label for="name">Author</label><input id="name" required>
+          <label for="title">Title</label><input id="title">
+          <label for="text">Content</label><textarea id="text" rows="10"></textarea>
+          <label for="time">Published time (your local timezone; blank = unknown)</label><input id="time" type="datetime-local" step="1">
+          <p class="hint">The first attached image is used as the cover. YouTube publish dates are approximate.</p>
+          <button id="generate" type="submit">Update preview</button>
+        </fieldset>
+      </form>
+      <p id="status" role="status" aria-live="polite">Paste a post link to begin.</p>
+      <div id="exports"><button id="save" disabled>Save PNG</button><button id="copy-image" disabled>Copy image</button><button id="copy-caption" disabled>Copy caption + link</button></div>
+      <p class="hint">Paste the image into any chat, then paste the caption/link. Nothing is sent automatically.</p>
+    </section>
+    <section class="preview" aria-label="Card preview"><img id="preview" alt="Generated Telegram card" hidden><pre id="caption"></pre></section>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

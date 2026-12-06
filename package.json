@@ -13,6 +13,9 @@
   },
   "scripts": {
     "start": "electron .",
+    "card:studio": "electron src/card-studio/main.js",
+    "card:build": "node scripts/build-card-studio.js",
+    "card:check": "electron scripts/verify-card-studio.js",
     "probe": "node scripts/probe.js",
     "headless": "node scripts/headless.js",
     "webdev": "node scripts/serve-preview.js",

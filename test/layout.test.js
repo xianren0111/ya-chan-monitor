@@ -49,13 +49,15 @@ test('LAN sync independent forwarding toggle saves changes and reports failures'
 });
 
 test('Android background monitoring requires notification permission and reports start failures', async () => {
-  const source = appjs.slice(appjs.indexOf('function renderBackgroundMonitoringGroup()'), appjs.indexOf('\n/**\n * lines -> account overrides'));
+  const source = appjs.slice(appjs.indexOf('const BACKGROUND_MONITORING_KEY'), appjs.indexOf('\n/**\n * lines -> account overrides'));
   let running = false;
   let permission = 'denied';
   let startError = null;
   let starts = 0;
   const toggle = { i: {}, row: {} };
   const detail = {};
+  const values = new Map();
+  let storageError = false;
   const plugin = {
     status: async () => ({ running }),
     start: async () => {
@@ -66,7 +68,13 @@ test('Android background monitoring requires notification permission and reports
     stop: async () => { running = false; },
   };
   const context = {
-    window: { Capacitor: { isNativePlatform: () => true, getPlatform: () => 'android', Plugins: { BackgroundMonitoring: plugin } } },
+    window: {
+      localStorage: { getItem: (key) => values.get(key), setItem: (key, value) => {
+        if (storageError) throw new Error('storage unavailable');
+        values.set(key, value);
+      } },
+      Capacitor: { isNativePlatform: () => true, getPlatform: () => 'android', Plugins: { BackgroundMonitoring: plugin } },
+    },
     api: { notifPermission: async () => permission },
     sw: () => toggle,
     el: () => detail,
@@ -88,14 +96,97 @@ test('Android background monitoring requires notification permission and reports
   assert.match(detail.textContent, /service unavailable/);
 
   startError = null;
+  storageError = true;
+  toggle.i.checked = true;
+  await toggle.i.onchange();
+  assert.equal(toggle.i.checked, false);
+  assert.equal(running, false);
+  assert.match(detail.textContent, /storage unavailable/);
+  storageError = false;
   toggle.i.checked = true;
   await toggle.i.onchange();
   assert.equal(toggle.i.checked, true);
   assert.equal(running, true);
+  assert.equal(values.get('yachan:backgroundMonitoringEnabled'), 'true');
   toggle.i.checked = false;
   await toggle.i.onchange();
   assert.equal(running, false);
   assert.equal(toggle.i.checked, false);
+  assert.equal(values.get('yachan:backgroundMonitoringEnabled'), 'false');
+});
+
+test('Android monitoring is restored on launch and when the app returns to the foreground', async () => {
+  const source = appjs.slice(appjs.indexOf('const BACKGROUND_MONITORING_KEY'), appjs.indexOf('\n/**\n * lines -> account overrides'));
+  const boot = appjs.slice(appjs.indexOf('(async function boot()'));
+  let running = false;
+  let starts = 0;
+  let visibilityHandler;
+  const context = {
+    window: {
+      localStorage: { getItem: () => 'true' },
+      Capacitor: { isNativePlatform: () => true, getPlatform: () => 'android', Plugins: { BackgroundMonitoring: {
+        status: async () => ({ running }),
+        start: async () => { running = true; starts++; },
+      } } },
+    },
+    document: { visibilityState: 'visible', addEventListener: (_event, handler) => { visibilityHandler = handler; } },
+    api: {}, bind: () => {}, refreshAll: async () => {}, setStatus: () => {}, console,
+  };
+  vm.runInNewContext(source + '\n' + boot, context);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(starts, 1);
+  running = false;
+  context.document.visibilityState = 'hidden';
+  visibilityHandler();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(starts, 1);
+  context.document.visibilityState = 'visible';
+  visibilityHandler();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(starts, 2);
+});
+
+test('Android background monitoring restores the saved preference and reports restart errors', async () => {
+  const source = appjs.slice(appjs.indexOf('const BACKGROUND_MONITORING_KEY'), appjs.indexOf('\n/**\n * lines -> account overrides'));
+  let running = false;
+  let error = '';
+  let starts = 0;
+  const values = new Map([['yachan:backgroundMonitoringEnabled', 'true']]);
+  const toggle = { i: {}, row: {} };
+  const detail = {};
+  const messages = [];
+  const plugin = {
+    status: async () => ({ running }),
+    start: async () => { starts++; if (error) throw new Error(error); running = true; },
+    stop: async () => { running = false; },
+  };
+  const context = {
+    window: {
+      localStorage: { getItem: (key) => values.get(key), setItem: (key, value) => values.set(key, value) },
+      Capacitor: { isNativePlatform: () => true, getPlatform: () => 'android', Plugins: { BackgroundMonitoring: plugin } },
+    },
+    api: { notifPermission: async () => 'granted' }, sw: () => toggle, el: () => detail, acc: () => ({}),
+    setStatus: (message) => messages.push(message), console: { error: () => {} },
+  };
+  vm.runInNewContext(source + '\nthis.restore = restoreBackgroundMonitoring; this.render = renderBackgroundMonitoringGroup;', context);
+  await Promise.all([context.restore(), context.restore()]);
+  assert.equal(starts, 1);
+  assert.equal(running, true);
+  running = false;
+  error = 'service unavailable';
+  await context.restore();
+  assert.match(messages.at(-1), /service unavailable/);
+  assert.equal(values.get('yachan:backgroundMonitoringEnabled'), 'true');
+  context.render();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(toggle.i.checked, true);
+  assert.match(detail.textContent, /service unavailable/);
+  toggle.i.checked = false;
+  await toggle.i.onchange();
+  assert.equal(values.get('yachan:backgroundMonitoringEnabled'), 'false');
+  error = '';
+  await context.restore();
+  assert.equal(starts, 2);
 });
 
 test('Telegram link message checkbox reflects and saves both states', () => {

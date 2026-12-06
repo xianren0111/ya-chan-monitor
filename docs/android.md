@@ -137,17 +137,20 @@ With `@capacitor/core`'s `CapacitorHttp` enabled (` Capacitor` config
 device — no CORS, and the app works offline-demo mode with `?offline=1`.
 
 **b) Background.** In **设置 → ⑯ Android 后台监控**, enable
-**屏幕关闭时继续监控** for the current app session. Allow app notifications
+**屏幕关闭时继续监控**. Allow app notifications
 and leave the persistent monitoring notification enabled. A foreground service
 and partial CPU wake lock help the existing WebView continue polling while the
 screen is off, at the cost of increased battery use. Disable the switch to
-release the wake lock. The service stops when the activity is destroyed or the
-app is removed from recent tasks; enable it again after reopening the app.
+release the wake lock. The preference is saved on the device. The service stops
+when the activity is destroyed or the app is removed from recent tasks, and
+the app attempts to restart it when reopened or brought to the foreground.
+If restarting fails, the settings page reports the error and retains the preference.
 
 This is best-effort, not a service-owned monitoring engine: Android or the device
 manufacturer can still throttle or destroy the WebView or restrict networking.
-It does not survive force-stop or reboot, and timely polling and notifications
-are not guaranteed. Verify screen-off behavior on the actual device.
+It does not run after force-stop or reboot until the app is opened again, and
+timely polling and notifications are not guaranteed. Verify screen-off behavior
+on the actual device.
 
 For more reliable 开播 alerts, keep the desktop machine (or a
   headless box / NAS) polling with the same engine —

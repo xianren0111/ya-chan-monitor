@@ -69,6 +69,103 @@ Windows 用户也可以双击 `start.bat`：首次运行会安装依赖，然后
 只关闭窗口可能留下旧进程。遇到 Chromium/DirectX 编译器（DXC）错误时，
 完全退出后可尝试 `npm start -- --disable-gpu`，仅对本次运行关闭 GPU 加速。
 
+### 独立 Telegram 卡片生成器
+
+#### 简单 Python 版（不需要 Electron / Node.js）
+
+安装 Python 3.10+（Windows 官方安装包包含 Tkinter），只需两个依赖：
+
+```powershell
+python -m pip install -r scripts\requirements-card.txt
+python scripts\telegram_card.py
+```
+
+在小窗口粘贴 B站动态 / opus、B站视频、X 推文、YouTube 视频 / 直播 / 回放、
+B站直播间或 Twitch 频道 / VOD 链接，点击
+**Fetch post**，编辑作者、标题、正文或发布时间后 **Update preview**。
+**Copy everything (PNG + caption)** 一次将 PNG、说明和原链接放入 Windows 剪贴板，
+同时提供图片、纯文本及包含图片和说明的 HTML 格式。接收应用决定使用哪种格式，
+不能保证 Telegram 等聊天软件一次粘贴就同时附上图片和说明。
+仍可用 **Save PNG** 保存 900 像素宽的卡片，**Copy caption + link** 单独复制说明和链接；
+把 PNG 附加到聊天后粘贴说明即可。修改链接或正文会禁用旧预览的导出，防止分享错误内容。
+程序不启动监控、不下载视频、不自动发送消息，分享 `scripts/telegram_card.py`
+与 `scripts/requirements-card.txt` 即可，无需打包 EXE。
+
+B站使用 opus 内容接口；YouTube 使用 yt-dlp 读取元数据；X 使用官方公开嵌入接口，
+支持文字 / 图片推文，但私密、已删除或不可嵌入帖子不能抓取，嵌入正文截断时会显示警告。
+B站视频元数据接口返回 HTTP 412 时，会显示警告并读取同一视频公开页面中的元数据，
+仍核对视频编号；其他接口错误不会触发此回退，公开页面无法访问或缺少数据时明确报错。
+需要登录的 B站或 YouTube 内容可以选择自己导出的 **Netscape 格式 cookies 文件**，
+不要分享该文件；程序不保存 cookies 文件路径，也不读取监控应用的凭据。
+默认遵循系统 / 环境代理，网络或站点限制仍会明确报错，不会绕过域名策略。
+YouTube 只需元数据，不要求视频下载格式可用；提取器的登录、格式和运行时警告
+都会显示在窗口中，缺失内容不会被当作完整内容隐藏。
+PNG 使用 Windows 中文字体及 Segoe UI Emoji，封面只取第一张图；自定义 B站表情
+从帖子及转发原文的富文本元数据下载图片，保留透明度并按单个表情在正文内换行、绘制。
+装饰星号、分隔线、箭头等字符按实际字形覆盖选择中文字体或 Segoe UI Symbol，
+不会强制交给缺少该字形的表情字体；彩色 emoji 仍使用 Segoe UI Emoji。缺少所需字体或字形时明确报错。
+接口返回 HTTP 图片地址时改用 HTTPS 下载，不降级到 HTTP；GIF 图片使用第一帧生成静态 PNG。
+同一代码只下载一次；下载失败时显示警告并保留文字代码，不会阻止其他表情或正文生成。
+B站转发动态使用醒目的粉色 `转发动态` 标记，复制的说明也明确标为转发；
+原文另起一段标注 `【转发自：原作者】`，与转发者的评论区分。原文无法获取时仍保留转发标记并显示警告。
+过长正文显示截断提示。没有时间时显示未知，YouTube 仅有发布日期时标记为近似。
+
+直播卡片及复制的说明包含状态、开播时间、可获取的结束时间和时长：
+
+- 支持 `live.bilibili.com/<房间号>`、YouTube `/watch?v=...` / `/live/...`、
+  `twitch.tv/<频道>` 和 `twitch.tv/videos/<VOD编号>`。
+- YouTube 优先使用平台的直播起止时间；仅有一个起止时间及回放长度时，计算另一个并标记 `≈`。
+  不会把视频上传时间当作开播时间；剪辑过的回放长度不一定等于整场直播时长。
+  直播标题保留平台原文，不添加抓取时间，也不删除原始标题中已有的日期。
+- Twitch 频道使用实际开播时间；完整 VOD 使用回放建立时间和长度估算，起止时间均标记 `≈`。
+  检测到 VOD 仍在录制时不会生成结束时间，精彩片段等非完整存档不会伪造整场起止时间。
+- B站直播时间按北京时间解析，再以本机时区显示。直播间接口没有可靠的历史结束时间，
+  下播或轮播时显示结束时间未知；可尝试使用平台回放链接。轮播不会被标成正在直播。
+- 正在直播时显示状态、开播时间和 `已播：HH:MM:SS`，不显示结束时间；下播后仍显示可获取的结束时间和时长。
+  已播时长按抓取时间减开播时间计算，开播时间未知时不显示。时间为抓取时的快照，不自动递增，
+  重新 **Fetch post** 可更新。
+  直播卡片的开播时间字段只读，避免手动改动造成起止时间与时长矛盾；普通帖子的发布时间仍可编辑。
+
+验证：`python -m unittest discover -s test -p test_telegram_card.py`。
+
+#### Electron 版
+
+双击 `start-card-studio.bat`，或运行 `npm run card:studio`，启动独立 Windows
+程序 **Telegram Card Studio**。它不启动监控，不读取监控历史或机器人凭据，
+登录会话单独保存在 `%APPDATA%\yachan-card-studio`。
+
+1. 粘贴 B站动态 / opus、B站视频、X 推文或 YouTube 视频链接，点击 **Fetch post**。
+   短链接（例如 `b23.tv`）须先在浏览器打开，复制完整链接。
+2. 需要登录时，使用对应的 **Sign in** 按钮；完成登录并关闭登录窗口后重新抓取。
+   私密、已删除内容、站点限制或网络故障会明确报错，不会用其他帖子代替。
+   若提示 `ERR_BLOCKED_BY_CLIENT`，错误信息会显示实际失败的 URL；请检查网络 /
+   域名策略是否允许该地址。B站动态和视频的内容接口使用 `api.bilibili.com`，
+   并非只访问粘贴链接中的 `www.bilibili.com`；图片还会访问接口返回的 CDN 地址。
+   程序只阻止隐藏抓取窗口的音视频播放，不阻止其他窗口或主进程下载。
+   `card:fetch` 表示帖子抓取失败，`card:render` 表示生成卡片时失败。
+   B站动态接口启用与监控程序一致的 opus 内容格式，空内容响应不会生成伪成功卡片。
+3. 预览使用监控程序现有的 Telegram 卡片样式；可编辑作者、标题、正文和发布时间，
+   点击 **Update preview** 更新。封面使用第一张帖子图片，图片下载失败会显示警告。
+   缺失时间显示未知，YouTube 仅有发布日期时标记为近似；过长正文沿用现有截断提示。
+4. 使用 **Save PNG** 保存，或 **Copy image** 将卡片粘贴到聊天，再用
+   **Copy caption + link** 粘贴原帖链接。不会自动向 Telegram 或其他服务发送内容。
+
+运行 `npm run card:build` 构建便携 EXE 和 ZIP：
+`dist/card-studio/telegram-card-studio-<version>-portable.exe`、
+`dist/card-studio/telegram-card-studio-<version>-win-x64.zip`。
+若 NSIS 工具无法启动，可运行 `npm run card:build -- --zip` 只构建 ZIP。
+分享 EXE 或 ZIP 后，接收者无需安装 Node.js 或监控程序；ZIP 须完整解压，
+再运行其中的 `Telegram Card Studio.exe`。抓取帖子仍需要联网，
+站点登录及系统代理使用接收者自己的环境。构建需要项目现有的 Node.js 20+ 和
+开发依赖；与主程序相同，EXE 未签名。
+
+验证：`node --test test/card-studio.test.js` 检查链接和抓取逻辑；
+`npm run card:check` 使用离线页面和图片验证真实 Chromium 预览、编辑、PNG 保存、
+剪贴板与错误处理，不访问真实平台或 Telegram。
+若当前环境不能启动 Electron，可运行 `node scripts/verify-card-studio-browser.js`，
+在浏览器打开输出的本地页面查看验证结果；此模式使用模拟桌面接口，
+只验证真实画布渲染与界面流程，不验证操作系统剪贴板或原生保存对话框。
+
 ### Windows 与 Android 局域网同步
 
 1. 两台设备连接同一 IPv4 局域网并校准系统时间。在电脑「设置 → ⑮ 局域网同步」
@@ -78,8 +175,9 @@ Windows 用户也可以双击 `start.bat`：首次运行会安装依赖，然后
    修改时间合并。令牌、Cookie 等凭据不会同步，需在每台设备单独配置。
 3. 连接时手机停止监控和 Telegram 命令轮询，由电脑监控；新提醒同步到手机本地
    通知。断开后手机恢复监控，重新连接后继续同步。Android 可在「设置 → ⑯
-   Android 后台监控」为本次运行启用屏幕关闭时监控；常驻通知和 CPU 唤醒会
-   增加耗电，系统仍可能暂停 WebView 或网络，后台监控和提醒不保证及时。
+   Android 后台监控」启用屏幕关闭时监控；设置会保存，重新打开应用时尝试恢复。
+   常驻通知和 CPU 唤醒会增加耗电，系统仍可能暂停 WebView 或网络，
+   后台监控和提醒不保证及时。
 
 发现使用 UDP 8792，连接使用 TCP 8791；请在 Windows 防火墙中仅对可信的专用网络
 允许这两个端口，并确保 Wi-Fi 没有禁止设备互访。两台设备的时间差超过五分钟会
